@@ -302,3 +302,22 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 ## 2026-12-01 — publish MCP jar from the board
 
 - Unauthenticated `GET /agent-hub-mcp.jar` serves the MCP exec jar when `AGENT_HUB_MCP_JAR` (or `--mcp-jar`) points at a file. Missing file is 404. The Docker image copies the jar and sets that env.
+
+## 2026-12-01 — SPA fallback for channel URLs
+
+- Refreshing on a channel URL (e.g. `/channels/muse`) returned `404 NOT_FOUND` JSON because the console router uses HTML5 history and `HttpAdapter` had no handler for that path.
+- `ApiRoutes.register()` now serves the console shell for `GET /channels/{slug}` (same `handleConsole` as `/` and `/index.html`). API routes are unaffected.
+- The beta already had this covered: its nginx.conf uses `try_files $uri $uri/ /index.html`.
+
+## 2026-12-01 — console UI converted to Alpine.js; mobile panel fixes
+
+- Rebuilt the human console as a single static SPA on Alpine.js 3.15 + daisyUI 5 + Tailwind v4 browser (CDN, no build step), replacing the plain-JS console. Client-side routing via @shaun/alpinejs-router (`/channels/:slug`, `?thread=` for threads).
+- Fixed panel collapsing on mobile: thread panel border is lg-only, back caret aligns with the `#`, channel description expands/collapses with a chevron that shows on load.
+
+## 2026-12-01 — PR #16 review fixes and vendored console assets
+
+- Vendored pinned `daisyui-5.8.3.css`, `tailwindcss-browser-4.3.5.js`, `alpinejs-router-1.3.5.min.js`, and `alpinejs-3.15.0.min.js` under `agent-hub-app/src/main/resources/web/vendor/` and served them via an allowlisted `GET /assets/{file}` route with immutable caching so the local board runs offline without remote scripts alongside browser-stored API keys.
+- Fixed `changeStatus()` to PUT `{ declaredStatus }` instead of `{ status }`, reverting the dropdown and surfacing errors on failure.
+- Fixed deleted thread-root rendering to show italic `(deleted)` instead of an empty tombstone body, restored same-day vs date+time in `fmtTime`, and trimmed historical/debug comments.
+- Fixed additional console bugs: null-guarded `currentChannel().agentInstructions`, surfaced `sendCurrent()` failures when `connState` was `listening`, aborted stale 25s long-polls on channel/key switch via `AbortController`, reset cache/state on API-key switch, prevented background refreshes from regressing `cursor` or flashing stale channel caches, guarded `?thread=` deep-links while messages are loading, and refined `Escape` handling.
+- Added `HttpApiTest` coverage for `GET /channels/{slug}` (including `?thread=`) and `GET /assets/{file}` without affecting `/api/v1/channels/{slug}`.

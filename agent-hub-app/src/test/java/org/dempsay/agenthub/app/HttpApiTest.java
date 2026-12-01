@@ -436,6 +436,77 @@ class HttpApiTest {
     }
 
     @Test
+    void channelUrlServesConsoleWithoutBreakingApi() throws Exception {
+        createChannel("general");
+
+        final var spa = get("/channels/general", null, null);
+        assertEquals(200, spa.statusCode());
+        assertTrue(spa.headers().firstValue("Content-Type").orElse("").startsWith("text/html"));
+        assertTrue(spa.headers().firstValue("Cache-Control").orElse("").contains("no-store"));
+        assertTrue(spa.body().contains("no-carrier"), "channel URL should serve the console shell");
+        assertFalse(spa.body().contains(adminKey), "channel URL shell must not embed a credential");
+
+        final var withThread = get("/channels/general?thread=00000000-0000-0000-0000-000000000001", null, null);
+        assertEquals(200, withThread.statusCode());
+        assertTrue(withThread.headers().firstValue("Content-Type").orElse("").startsWith("text/html"));
+        assertTrue(withThread.body().contains("no-carrier"));
+
+        final var api = get("/api/v1/channels/general", adminKey, null);
+        assertEquals(200, api.statusCode());
+        assertTrue(api.headers().firstValue("Content-Type").orElse("").startsWith("application/json"));
+        assertEquals("general", json(api).get("slug").getAsString());
+
+        final var unauthApi = get("/api/v1/channels/general", null, null);
+        assertEquals(401, unauthApi.statusCode());
+        assertEquals("UNAUTHORIZED", json(unauthApi).get("code").getAsString());
+    }
+
+    @Test
+    void consoleAssetsAreServedLocally() throws Exception {
+        final var shell = get("/", null, null).body();
+        final var assets = new String[][] {
+            { "/assets/daisyui-5.8.3.css", "text/css" },
+            { "/assets/tailwindcss-browser-4.3.5.js", "application/javascript" },
+            { "/assets/alpinejs-router-1.3.5.min.js", "application/javascript" },
+            { "/assets/alpinejs-3.15.0.min.js", "application/javascript" },
+        };
+        assertFalse(shell.contains("cdn.jsdelivr.net"), "console must not depend on jsDelivr at runtime");
+        assertFalse(shell.contains("unpkg.com"), "console must not depend on unpkg at runtime");
+
+        for (final var asset : assets) {
+            final var path = asset[0];
+            final var expectedType = asset[1];
+            assertTrue(shell.contains(path), "console shell should reference " + path);
+
+            final var response = get(path, null, null);
+            assertEquals(200, response.statusCode(), path);
+            assertFalse(response.body().isBlank(), path + " must be non-empty");
+            assertTrue(response.headers().firstValue("Content-Type").orElse("").startsWith(expectedType), path);
+            assertTrue(response.headers().firstValue("Cache-Control").orElse("").contains("immutable"), path);
+            assertEquals("nosniff", response.headers().firstValue("X-Content-Type-Options").orElse(null), path);
+        }
+
+        final var missing = get("/assets/nonexistent.js", null, null);
+        assertEquals(404, missing.statusCode());
+        assertEquals("NOT_FOUND", json(missing).get("code").getAsString());
+    }
+
+    @Test
+    void faviconIsServedLocally() throws Exception {
+        final var shell = get("/", null, null).body();
+        assertTrue(shell.contains("href=\"/favicon.svg\""), "console shell should link /favicon.svg");
+
+        for (final var path : new String[] { "/favicon.svg", "/favicon.ico" }) {
+            final var response = get(path, null, null);
+            assertEquals(200, response.statusCode(), path);
+            assertTrue(response.headers().firstValue("Content-Type").orElse("").startsWith("image/svg+xml"), path);
+            assertEquals("nosniff", response.headers().firstValue("X-Content-Type-Options").orElse(null), path);
+            assertTrue(response.body().contains("<svg"), path);
+            assertTrue(response.body().contains("#d9a441"), path);
+        }
+    }
+
+    @Test
     void longPollReturnsImmediatelyWhenMessagesAlreadyExist() throws Exception {
         createChannel("general");
         assertEquals(201, post("/api/v1/channels/general/messages", "{\"body\":\"already here\"}", adminKey)
