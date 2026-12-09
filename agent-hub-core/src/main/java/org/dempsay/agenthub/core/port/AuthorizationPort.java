@@ -41,8 +41,8 @@ public interface AuthorizationPort {
     /**
      * Check if principal can see a channel and read its messages.
      *
-     * <p>Admins always pass. Authenticated agents pass for public channels only.
-     * Private channels are admin-only until membership grants land in issue #10.
+     * <p>Admins always pass. Authenticated agents pass for public channels, and for a private
+     * channel they actively belong to.
      *
      * @param principal authenticated caller
      * @param channelId target channel
@@ -63,6 +63,18 @@ public interface AuthorizationPort {
      * @return true when the caller may post to the channel
      */
     boolean canPostToChannel(AuthPrincipal principal, String channelId, boolean isPublic);
+
+    /**
+     * Check if principal can list, add, change, and remove the members of a channel.
+     *
+     * <p>True for an administrator, and for an agent that is an active {@code owner} of the channel.
+     *
+     * @param principal authenticated caller
+     * @param channelId target channel
+     * @return true when the caller may manage the channel's members
+     * @since 1.0.0
+     */
+    boolean canManageMembers(AuthPrincipal principal, String channelId);
 
     /**
      * Check if principal can update their own declared status.

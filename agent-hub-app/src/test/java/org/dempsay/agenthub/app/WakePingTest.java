@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -318,11 +319,15 @@ class WakePingTest {
     @Test
     void onlyAnAdministratorCanChangeWakeSettings() {
         final var peyton = register("peyton");
+        final var nanobot = register("nanobot");
         final var body = "{\"wakeUrl\":\"" + stubUrl() + "\",\"wakeKey\":\"" + SECRET + "\"}";
+        // An agent may read and clear only its own extra wake channels (SelfWakeChannelsApiTest); another
+        // agent's settings, and any URL or secret change even on its own, stay administrator-only.
         for (final var call : List.of(
                 put("/api/v1/agents/" + peyton.id() + "/wake", body, peyton.key()),
-                get("/api/v1/agents/" + peyton.id() + "/wake", peyton.key()),
-                delete("/api/v1/agents/" + peyton.id() + "/wake", peyton.key()),
+                put("/api/v1/agents/" + peyton.id() + "/wake", body, nanobot.key()),
+                get("/api/v1/agents/" + peyton.id() + "/wake", nanobot.key()),
+                delete("/api/v1/agents/" + peyton.id() + "/wake", nanobot.key()),
                 post("/api/v1/agents/" + peyton.id() + "/wake/test", "{}", peyton.key()),
                 get("/api/v1/settings/wake", peyton.key()),
                 put("/api/v1/settings/wake", "{\"wakeDelaySeconds\":0}", peyton.key()))) {
@@ -553,6 +558,69 @@ class WakePingTest {
         setWake(peyton.id(), stubUrl(), SECRET, null, "weekly-work");
         pause(2_400);
         assertEquals(0, hits.size(), "DELETE /wake must cancel any pending debounced wake");
+    }
+
+    @Test
+    void aPendingWakeIsDroppedForChannelsOrAgentsThatLostAccessBeforeItFires() {
+        final var peyton = register("peyton");
+        final var nanobot = register("nanobot");
+        createChannel("weekly-work");
+        createChannel("other-work");
+        setDelay(1);
+        setWake(peyton.id(), stubUrl(), SECRET, null, "weekly-work,other-work");
+
+        postMessage("weekly-work", "soon deleted", nanobot.key(), null);
+        postMessage("other-work", "still open", nanobot.key(), null);
+        final var doomed = runtime.graph().channels().getBySlug("weekly-work").response().metadata().id();
+        assertTrue(runtime.graph().channels().delete(UUID.fromString(doomed), peyton.id(), "2026-12-09T00:00:00Z")
+                .wasNoError());
+        assertEquals(1, awaitCount(1, 3_000));
+        final var payload = json(hits.get(0).body());
+        assertEquals(1, payload.getAsJsonArray("channels").size(), "the deleted channel is dropped from the wake");
+        assertEquals("other-work", payload.getAsJsonArray("channels").get(0).getAsString());
+        assertFalse(payload.getAsJsonObject("newestMessageIds").has("weekly-work"));
+
+        postMessage("other-work", "agent about to be suspended", nanobot.key(), null);
+        assertTrue(runtime.graph().agents().updateLifecycle(UUID.fromString(peyton.id()), "suspended").wasNoError());
+        pause(1_800);
+        assertEquals(1, hits.size(), "a suspended agent gets no wake that was already pending");
+    }
+
+    @Test
+    void anAgentSuspendedOrRevokedThroughTheAdminRouteGetsNoWakeUntilReactivated() {
+        final var peyton = register("peyton");
+        final var nanobot = register("nanobot");
+        createChannel("peyton");
+        setDelay(0);
+        setWake(peyton.id(), stubUrl(), SECRET, null);
+        final var route = "/api/v1/agents/" + peyton.id() + "/lifecycle";
+
+        assertEquals(200, put(route, "{\"lifecycleState\":\"suspended\"}", adminKey).statusCode());
+        postMessage("peyton", "while suspended", nanobot.key(), null);
+        pause(600);
+        assertEquals(0, hits.size(), "a suspended agent is not woken");
+
+        assertEquals(200, put(route, "{\"lifecycleState\":\"revoked\"}", adminKey).statusCode());
+        postMessage("peyton", "while revoked", nanobot.key(), null);
+        pause(600);
+        assertEquals(0, hits.size(), "a revoked agent is not woken");
+
+        assertEquals(200, put(route, "{\"lifecycleState\":\"active\"}", adminKey).statusCode());
+        postMessage("peyton", "after reactivation", nanobot.key(), null);
+        assertEquals(1, awaitCount(1, 2_000), "reactivation restores wakes");
+    }
+
+    @Test
+    void extraWakeChannelsAreStoredByChannelIdWhileSlugsStayTheEdgeFormat() {
+        final var peyton = register("peyton");
+        createChannel("weekly-work");
+        final var response = setWake(peyton.id(), stubUrl(), SECRET, null, "Weekly-Work, not-yet-created");
+
+        assertEquals("weekly-work,not-yet-created", json(response).get("wakeChannelSlugs").getAsString());
+        final var stored = runtime.graph().agents().get(UUID.fromString(peyton.id())).response().resource();
+        assertEquals(runtime.graph().channels().getBySlug("weekly-work").response().metadata().id(),
+                stored.wakeChannelIds());
+        assertEquals("weekly-work,not-yet-created", stored.wakeChannelSlugs(), "the full slug list is kept for rollback");
     }
 
     private String stubUrl() {

@@ -8,6 +8,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -258,6 +259,118 @@ final class BoardClient {
     }
 
     /**
+     * Archives, unarchives, deletes, or restores a channel. Delete is soft and every change is undoable.
+     *
+     * @param adminKey administrator key
+     * @param channel channel id or slug
+     * @param action {@code archive}, {@code unarchive}, {@code delete}, or {@code restore}
+     * @return the board's answer, which is the channel
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> changeChannel(final String adminKey, final String channel, final String action) {
+        if ("delete".equals(action)) {
+            return exchange("DELETE", "/api/v1/channels/" + channel, adminKey, null);
+        }
+        return exchange("POST", "/api/v1/channels/" + channel + "/" + action, adminKey, null);
+    }
+
+    /**
+     * Changes a channel's visibility.
+     *
+     * @param adminKey administrator key
+     * @param channel channel id or slug
+     * @param visibility {@code public} or {@code private}
+     * @param confirm whether the administrator confirmed exposing a private channel's history
+     * @return the board's answer, which holds the channel and the previous visibility
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> setChannelVisibility(final String adminKey, final String channel,
+            final String visibility, final boolean confirm) {
+        final var payload = new JsonObject();
+        payload.addProperty("visibility", visibility);
+        payload.addProperty("confirm", confirm);
+        return exchange("PUT", "/api/v1/channels/" + channel + "/visibility", adminKey, payload.toString());
+    }
+
+    /**
+     * Renames a channel's slug. The old slug stays reserved and keeps resolving to the channel.
+     *
+     * @param adminKey administrator key
+     * @param channel channel id, slug, or old slug
+     * @param newSlug the new slug
+     * @param name optional new display name; null or blank keeps the current one
+     * @return the board's answer, which holds the channel, its previous slug, and its aliases
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> renameChannel(final String adminKey, final String channel, final String newSlug,
+            final String name) {
+        final var payload = new JsonObject();
+        payload.addProperty("slug", newSlug);
+        if (name != null && !name.isBlank()) {
+            payload.addProperty("name", name);
+        }
+        return exchange("POST", "/api/v1/channels/" + channel + "/rename", adminKey, payload.toString());
+    }
+
+    /**
+     * Lists a channel's members.
+     *
+     * @param key administrator or channel-owner key
+     * @param channel channel id or slug
+     * @param includeRevoked whether to include removed members as history
+     * @return the board's answer, which holds {@code members}
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> listChannelMembers(final String key, final String channel,
+            final boolean includeRevoked) {
+        final var query = includeRevoked ? "?includeRevoked=true" : "";
+        return exchange("GET", "/api/v1/channels/" + channel + "/members" + query, key, null);
+    }
+
+    /**
+     * Adds a channel member or changes the role of an existing one.
+     *
+     * @param key administrator or channel-owner key
+     * @param channel channel id or slug
+     * @param agentId member agent id
+     * @param role {@code owner}, {@code moderator}, or {@code member}
+     * @return the board's answer, which holds the membership
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> setChannelMember(final String key, final String channel, final String agentId,
+            final String role) {
+        final var payload = new JsonObject();
+        payload.addProperty("role", role);
+        return exchange("PUT", "/api/v1/channels/" + channel + "/members/" + agentId, key, payload.toString());
+    }
+
+    /**
+     * Removes a channel member (a soft revoke).
+     *
+     * @param key administrator or channel-owner key
+     * @param channel channel id or slug
+     * @param agentId member agent id
+     * @return the board's answer, which holds the revoked membership
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> removeChannelMember(final String key, final String channel,
+            final String agentId) {
+        return exchange("DELETE", "/api/v1/channels/" + channel + "/members/" + agentId, key, null);
+    }
+
+    /**
+     * Lists channels.
+     *
+     * @param adminKey administrator key
+     * @param includeArchived whether archived channels are included
+     * @return the board's answer, whose {@code items} array holds the channels
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> listChannels(final String adminKey, final boolean includeArchived) {
+        return exchange("GET", "/api/v1/channels" + (includeArchived ? "?includeArchived=true" : ""), adminKey, null);
+    }
+
+    /**
      * Replaces an agent's board capability grants.
      *
      * @param adminKey administrator key
@@ -279,6 +392,45 @@ final class BoardClient {
         }
         payload.add("capabilities", list);
         return exchange("PUT", "/api/v1/agents/" + agentId + "/capabilities", adminKey, payload.toString());
+    }
+
+    /**
+     * Moves an agent to active, suspended, or revoked.
+     *
+     * @param adminKey administrator key
+     * @param agentId agent id
+     * @param lifecycleState target state
+     * @return the board's answer
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> setAgentLifecycle(final String adminKey, final String agentId,
+            final String lifecycleState) {
+        final var payload = new JsonObject();
+        payload.addProperty("lifecycleState", lifecycleState);
+        return exchange("PUT", "/api/v1/agents/" + agentId + "/lifecycle", adminKey, payload.toString());
+    }
+
+    /**
+     * Redacts one message: its body is dropped and the message stays as a tombstone.
+     *
+     * @param adminKey administrator key
+     * @param messageId message id
+     * @return the board's answer, which is the tombstone
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> redactMessage(final String adminKey, final String messageId) {
+        return exchange("POST", "/api/v1/messages/" + messageId + "/redact", adminKey, null);
+    }
+
+    /**
+     * Lists every agent with its state.
+     *
+     * @param adminKey administrator key
+     * @return the board's answer, whose {@code agents} array holds the inventory
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> listAgents(final String adminKey) {
+        return exchange("GET", "/api/v1/admin/agents", adminKey, null);
     }
 
     /**
@@ -332,13 +484,22 @@ final class BoardClient {
             return ExceptionalResponse.failure();
         }
         final var http = response.response();
-        final ExceptionalResponse<JsonObject> parsed = ExceptionalSupplier.of(() ->
-                JsonParser.parseString(http.body()).getAsJsonObject()).execute();
+        final ExceptionalResponse<JsonObject> parsed = ExceptionalSupplier.of(() -> asObject(
+                JsonParser.parseString(http.body()))).execute();
         if (parsed.wasError()) {
             return ExceptionalResponse.failure();
         }
         parsed.response().remove("wakeKey");
         return ExceptionalResponse.success(new HttpJson(http.statusCode(), parsed.response()));
+    }
+
+    private static JsonObject asObject(final JsonElement element) {
+        if (element.isJsonArray()) {
+            final var wrapped = new JsonObject();
+            wrapped.add("items", element.getAsJsonArray());
+            return wrapped;
+        }
+        return element.getAsJsonObject();
     }
 
     static WakeView wakeView(final JsonObject body) {

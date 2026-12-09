@@ -21,11 +21,13 @@ import org.dempsay.agenthub.core.WakeRules;
 import org.dempsay.agenthub.core.port.WakeSettingsUpdate;
 import org.dempsay.agenthub.core.port.WakeTrigger;
 import org.dempsay.agenthub.core.service.AgentRegistryService;
+import org.dempsay.agenthub.core.service.ChannelService;
 import org.dempsay.agenthub.core.service.WakeRelevance;
 import org.dempsay.agenthub.core.service.WakeRelevance.Candidate;
 import org.dempsay.agenthub.core.service.WakeSettingsService;
 import org.dempsay.agenthub.store.fs.FsAgentDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryAgentDtoStore;
+import org.dempsay.agenthub.store.memory.MemoryChannelDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryHubSettingsDtoStore;
 import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
 import org.junit.jupiter.api.Test;
@@ -86,7 +88,8 @@ class WakeSettingsTest {
     @Test
     void viewAndStatusUpdatesDoNotExposeOrDropTheSecret() {
         final var agents = new AgentRegistryService(new MemoryAgentDtoStore());
-        final var settings = new WakeSettingsService(agents, new MemoryHubSettingsDtoStore());
+        final var settings = new WakeSettingsService(agents, new MemoryHubSettingsDtoStore(),
+                new ChannelService(new MemoryChannelDtoStore()));
         final var id = UUID.fromString(agents.create(agent("peyton")).response().metadata().id());
 
         assertEquals(HubDefaults.DEFAULT_WAKE_DELAY_SECONDS, settings.delaySeconds());
@@ -197,7 +200,8 @@ class WakeSettingsTest {
     @Test
     void perAgentCooldownAndPersistentSeqSurviveRestartAndClear(@TempDir final Path root) {
         final var agents = new AgentRegistryService(new FsAgentDtoStore(root));
-        final var settings = new WakeSettingsService(agents, new MemoryHubSettingsDtoStore());
+        final var settings = new WakeSettingsService(agents, new MemoryHubSettingsDtoStore(),
+                new ChannelService(new MemoryChannelDtoStore()));
         final var id = UUID.fromString(agents.create(agent("dexter")).response().metadata().id());
 
         assertEquals(HubDefaults.DEFAULT_WAKE_DELAY_SECONDS, settings.effectiveDelaySeconds(id));
@@ -219,13 +223,13 @@ class WakeSettingsTest {
         assertEquals(HubDefaults.DEFAULT_WAKE_DELAY_SECONDS, settings.effectiveDelaySeconds(id));
 
         final var reloadedAgents = new AgentRegistryService(new FsAgentDtoStore(root));
-        final var reloadedSettings = new WakeSettingsService(reloadedAgents, new MemoryHubSettingsDtoStore());
+        final var reloadedSettings = new WakeSettingsService(reloadedAgents, new MemoryHubSettingsDtoStore(),
+                new ChannelService(new MemoryChannelDtoStore()));
         assertEquals(3L, reloadedSettings.nextSeq(id).response(),
                 "wakeSeq must survive restart and clear without resetting");
     }
 
     private static AgentDto agent(final String name) {
-        return new AgentDto(name, "automated", null, null, null, null, "online", null, "active",
-                null, null, null, null, null, null, null);
+        return AgentDto.of(name, "automated", "online", "active");
     }
 }

@@ -30,8 +30,7 @@ public final class BootstrapCredentialService implements BootstrapCredentialPort
 
     @Override
     public ExceptionalResponse<UUID> initializeAdmin(final String administratorName, final String plaintextKey) {
-        final var created = agents.create(new AgentDto(administratorName, "human", null, null, null, null, "online", null,
-                "active", null, null, null, null, null, null, null));
+        final var created = agents.create(AgentDto.of(administratorName, "human", "online", "active"));
         if (created.wasError()) {
             return ExceptionalResponse.failure();
         }

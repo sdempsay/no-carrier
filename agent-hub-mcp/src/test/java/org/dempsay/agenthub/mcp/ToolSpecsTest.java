@@ -159,6 +159,17 @@ class ToolSpecsTest {
     }
 
     @Test
+    void wakeToolsSayAnAgentMayManageItsOwnChannelsAndSetNeedsOnlyTheAgentId() {
+        for (final var name : List.of("get_agent_wake", "set_agent_wake", "clear_agent_wake")) {
+            assertTrue(specNamed(name).description().contains("own"),
+                    () -> name + " must say that an agent may use it on itself");
+        }
+        assertEquals(List.of("agentId"), required(specNamed("set_agent_wake")),
+                "an agent changing its own channels sends no URL");
+        assertTrue(specNamed("set_agent_wake").description().contains("FORBIDDEN"));
+    }
+
+    @Test
     void archiveToolsAreHiddenWithoutTheCapabilityAndSummaryReadsStayVisible() {
         final var hidden = ToolSpecs.visible(false, false).stream().map(ToolSpecs.Spec::name).toList();
         assertFalse(hidden.contains("archive_threads"));

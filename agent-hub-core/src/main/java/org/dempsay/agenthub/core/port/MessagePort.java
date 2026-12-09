@@ -73,4 +73,29 @@ public interface MessagePort {
      * @return updated message with metadata or failure
      */
     ExceptionalResponse<AetherPersisted<MessageDto>> delete(UUID messageId, String deletedByAgentId, String deletedAt);
+
+    /**
+     * Redacts a message: it becomes a tombstone marked {@code redacted} and its body is dropped from storage.
+     * The caller has already checked administrator rights. Replies and thread references stay.
+     *
+     * @param messageId message metadata id
+     * @param redactedByAgentId acting administrator's agent id
+     * @param redactedAt ISO-8601 UTC instant
+     * @return the tombstone, {@code NOT_FOUND}, {@code CONFLICT} when already removed, or {@code INTERNAL}
+     * @since 1.0.0
+     */
+    Outcome<AetherPersisted<MessageDto>> redact(UUID messageId, String redactedByAgentId, String redactedAt);
+
+    /**
+     * Retracts a message: the author's own message becomes a tombstone marked {@code retracted} and its body is
+     * dropped from storage. Allowed at any time; replies and thread references stay.
+     *
+     * @param messageId message metadata id
+     * @param authorAgentId acting agent's id; must be the message's author
+     * @param retractedAt ISO-8601 UTC instant
+     * @return the tombstone, {@code NOT_FOUND}, {@code FORBIDDEN} for another agent's message, {@code CONFLICT}
+     *     when already removed, or {@code INTERNAL}
+     * @since 1.0.0
+     */
+    Outcome<AetherPersisted<MessageDto>> retract(UUID messageId, String authorAgentId, String retractedAt);
 }

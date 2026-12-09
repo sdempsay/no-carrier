@@ -57,6 +57,7 @@ public final class ArchiveService implements ArchivePort {
     private static final String PUBLIC_VISIBILITY = "public";
     private static final String FORBIDDEN = "FORBIDDEN";
     private static final String NOT_FOUND = "NOT_FOUND";
+    private static final String CONFLICT = "CONFLICT";
     private static final String VALIDATION = "VALIDATION";
     private static final String INTERNAL = "INTERNAL";
     private static final String ARCHIVE = "archive";
@@ -365,7 +366,7 @@ public final class ArchiveService implements ArchivePort {
                 : supersedes.trim();
         final var dto = new MessageDto(channelId, null, null, principal.agentId().toString(), markdown, "markdown",
                 Boolean.FALSE, null, null, MessageDto.KIND_SYSTEM, Boolean.TRUE, Boolean.FALSE,
-                IdList.join(messageIds), IdList.join(coveredThreads), previous, Boolean.TRUE);
+                IdList.join(messageIds), IdList.join(coveredThreads), previous, Boolean.TRUE, null);
         if (messages.beginWrite().wasError()) {
             return Outcome.fail(INTERNAL, "Failed to store summary");
         }
@@ -513,7 +514,11 @@ public final class ArchiveService implements ArchivePort {
         if (!grant.succeeded()) {
             return Outcome.fail(grant.code(), grant.message());
         }
-        return readableChannel(principal, channelId);
+        final var channel = readableChannel(principal, channelId);
+        if (channel.succeeded() && channel.value().resource().isArchived()) {
+            return Outcome.fail(CONFLICT, "The channel is archived and read-only");
+        }
+        return channel;
     }
 
     private Outcome<Boolean> requireGrant(final AuthPrincipal principal) {

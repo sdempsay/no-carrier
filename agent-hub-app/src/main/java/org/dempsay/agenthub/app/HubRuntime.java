@@ -2,12 +2,14 @@ package org.dempsay.agenthub.app;
 
 import java.io.IOException;
 import java.util.UUID;
+import java.util.logging.Logger;
 
 import org.dempsay.agenthub.app.config.AppConfig;
 import org.dempsay.agenthub.app.http.ApiRoutes;
 import org.dempsay.agenthub.app.http.HttpAdapter;
 import org.dempsay.agenthub.core.service.BootstrapCredentialService;
 import org.dempsay.agenthub.store.HubServiceFactory;
+import org.dempsay.agenthub.store.HubServiceGraph;
 
 /**
  * Wires the full hub and serves HTTP. Used by {@link AgentHubApp} and by tests
@@ -17,13 +19,17 @@ import org.dempsay.agenthub.store.HubServiceFactory;
  * @since 1.0.0
  */
 public final class HubRuntime implements AutoCloseable {
+    private static final Logger LOG = Logger.getLogger(HubRuntime.class.getName());
+
     private final AppConfig config;
     private final HttpAdapter http;
     private final String bootstrapAdminKey;
     private final WakePinger wakePinger;
+    private final HubServiceGraph graph;
 
     private HubRuntime(final AppConfig config, final HttpAdapter http, final String bootstrapAdminKey,
-            final WakePinger wakePinger) {
+            final WakePinger wakePinger, final HubServiceGraph graph) {
+        this.graph = graph;
         this.config = config;
         this.http = http;
         this.bootstrapAdminKey = bootstrapAdminKey;
@@ -46,7 +52,13 @@ public final class HubRuntime implements AutoCloseable {
                 config.pbkdf2Iterations(),
                 new CompositeNotificationPort(notifier, new WakeupNotificationPort(wakeups)));
         notifier.attach(graph);
-        pinger.attach(graph.wakeSettings());
+        pinger.attach(graph.wakeSettings(), graph.channelAccess());
+        final var migration = graph.wakeSettings().migrateChannelKeys();
+        if (migration.wasError()) {
+            LOG.warning("wake channel keys could not be migrated; slug-keyed entries stay readable");
+        } else if (migration.response().migratedSlugs() > 0) {
+            LOG.info("migrated " + migration.response().migratedSlugs() + " wake channel slugs to channel ids");
+        }
 
         String adminKey = null;
         if (!graph.bootstrap().adminExists()) {
@@ -60,7 +72,11 @@ public final class HubRuntime implements AutoCloseable {
 
         new ApiRoutes(http, graph, config.maxMessageSize(), wakeups, pinger, config.mcpJar()).register();
         http.start();
-        return new HubRuntime(config, http, adminKey, pinger);
+        return new HubRuntime(config, http, adminKey, pinger, graph);
+    }
+
+    HubServiceGraph graph() {
+        return graph;
     }
 
     public int port() {

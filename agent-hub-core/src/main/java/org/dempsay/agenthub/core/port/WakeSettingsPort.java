@@ -51,6 +51,19 @@ public interface WakeSettingsPort {
     ExceptionalResponse<WakeSettingsView> replace(UUID agentId, WakeSettingsUpdate update);
 
     /**
+     * Replaces only the extra wake channels. The URL, secret, header name, and cooldown are kept, so
+     * this works whether or not a wake URL is stored.
+     *
+     * <p>This does not check who may read the channels. The caller does that.
+     *
+     * @param agentId agent id
+     * @param wakeChannelSlugs extra slugs, null or blank to clear
+     * @return the safe view, or failure when the slugs are malformed or the agent does not exist
+     * @since 1.0.0
+     */
+    ExceptionalResponse<WakeSettingsView> replaceChannels(UUID agentId, String wakeChannelSlugs);
+
+    /**
      * Removes the URL, secret, header name, extra slugs, and cooldown override.
      * The agent's monotonic {@code wakeSeq} is preserved.
      *
@@ -104,4 +117,32 @@ public interface WakeSettingsPort {
      * @return delivery material, or empty
      */
     Optional<WakeCredentials> credentials(UUID agentId);
+
+    /**
+     * Moves every agent's stored extra wake channel slugs to channel ids.
+     *
+     * <p>Idempotent: a slug that resolves is stored by id and removed from the slug list, so a second
+     * run finds nothing to do. A slug that names no channel stays in the slug list and is logged.
+     * Slugs are never reused, so resolving a slug of a deleted channel is safe.
+     *
+     * @return what was migrated and what was left, or failure when the agent store cannot be read
+     * @since 1.0.0
+     */
+    ExceptionalResponse<WakeMigrationReport> migrateChannelKeys();
+
+    /**
+     * Brings every agent's stored wake channel list up to date after a channel changed its slug.
+     *
+     * <p>Wake matching is keyed by channel id, so nothing here is needed for pings to keep arriving. This keeps
+     * the slug list in step: an agent that lists the channel, by id or by its old slug, gets the id added if it
+     * was missing and the old slug replaced by the channel's current slug. Agents that do not list the channel
+     * are not touched. Idempotent.
+     *
+     * @param channelId id of the renamed channel
+     * @param oldSlug the slug the channel had before
+     * @return how many agents were rewritten, or failure when the agents or the channel cannot be read or
+     *     written
+     * @since 1.0.0
+     */
+    ExceptionalResponse<Integer> channelRenamed(String channelId, String oldSlug);
 }

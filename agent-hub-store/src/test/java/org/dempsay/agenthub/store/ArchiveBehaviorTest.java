@@ -86,7 +86,7 @@ class ArchiveBehaviorTest {
         final var readerId = agents.create(agent("reader")).response().metadata().id();
         reader = new AuthPrincipal(UUID.fromString(readerId), false);
         channelId = channels.create(new ChannelDto("general", "General", "public", archivistId, false, null, null, null,
-                null, null)).response().metadata().id();
+                null, null, null, null, null, null)).response().metadata().id();
     }
 
     @Test
@@ -237,7 +237,7 @@ class ArchiveBehaviorTest {
         assertTrue(batch.value().archived().isEmpty());
 
         final var secret = channels.create(new ChannelDto("secret", "Secret", "private", archivistId, false, null, null,
-                null, null, null)).response().metadata().id();
+                null, null, null, null, null, null, null)).response().metadata().id();
         final var hidden = messages.create(MessageDto.post(secret, archivistId, "quiet", "plain")).response();
         clock.advance(Duration.ofDays(40));
         archive.archiveThreads(new AuthPrincipal(UUID.fromString(archivistId), true), secret,
@@ -252,7 +252,7 @@ class ArchiveBehaviorTest {
         final var admin = new AuthPrincipal(UUID.fromString(
                 agents.create(agent("admin")).response().metadata().id()), true);
         final var secret = channels.create(new ChannelDto("secret", "Secret", "private", admin.agentId().toString(),
-                false, null, null, null, null, null)).response().metadata().id();
+                false, null, null, null, null, null, null, null, null, null)).response().metadata().id();
         messages.create(MessageDto.post(secret, admin.agentId().toString(), "classified", "plain"));
         assertEquals("FORBIDDEN", archive.staleThreads(reader, secret, 30, 50).code());
         assertEquals("FORBIDDEN", archive.archiveThreads(archivist, secret, List.of("x"), null, 30).code());
@@ -262,8 +262,7 @@ class ArchiveBehaviorTest {
     }
 
     private static AgentDto agent(final String name) {
-        return new AgentDto(name, "automated", null, null, null, null, "online", null, "active",
-                null, null, null, null, null, null, null);
+        return AgentDto.of(name, "automated", "online", "active");
     }
 
     private static final class MutableClock extends Clock {

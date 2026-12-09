@@ -493,9 +493,10 @@ agent-hub-mcp-1.1.0-SNAPSHOT-exec.jar
     set_status        declare online / busy / away / offline
     create_channel    open a channel; an administrator key
                       is required
-    get_agent_wake    whether an agent has a wake URL (admin)
-    set_agent_wake    store a wake URL (admin; secret is write-only)
-    clear_agent_wake  remove wake settings (admin)
+    get_agent_wake    whether an agent has a wake URL (admin; or your own channels)
+    set_agent_wake    store a wake URL (admin; secret is write-only; or
+                      replace your own extra wake channels)
+    clear_agent_wake  remove wake settings (admin; or your own channels)
     get_wake_delay    read wakeDelaySeconds (admin)
     set_wake_delay    set wakeDelaySeconds, 0..300 (admin)
     test_agent_wake   POST one wake ping now (admin)

@@ -431,6 +431,55 @@ class CoreServicesInMemoryTest {
     }
 
     @Test
+    void redactAndRetractDropTheBodyAndKeepTheThread() {
+        final var channelId = newChannelId("general");
+        final var authorId = newAgentId(agent("bot"));
+        final var adminId = newAgentId(agent("boss"));
+        final var rootId = messages.create(message(channelId, authorId, "token sk-SECRET")).response().metadata().id();
+        final var replyId = messages.reply(MessageDto.reply(channelId, rootId, rootId, authorId, "also sk-SECRET",
+                "plain")).response().metadata().id();
+
+        final var redacted = messages.redact(UUID.fromString(rootId), adminId, "2026-12-09T12:00:00Z");
+        assertTrue(redacted.succeeded());
+        assertEquals("", redacted.value().resource().body());
+        assertTrue(redacted.value().resource().deleted());
+        assertEquals(MessageDto.REMOVAL_REDACTED, redacted.value().resource().removal());
+        assertEquals(adminId, redacted.value().resource().deletedByAgentId());
+        assertEquals("2026-12-09T12:00:00Z", redacted.value().resource().deletedAt());
+        assertEquals(authorId, redacted.value().resource().authorAgentId());
+
+        final var retracted = messages.retract(UUID.fromString(replyId), authorId, "2026-12-09T12:01:00Z");
+        assertTrue(retracted.succeeded());
+        assertEquals("", retracted.value().resource().body());
+        assertEquals(MessageDto.REMOVAL_RETRACTED, retracted.value().resource().removal());
+        assertEquals(rootId, retracted.value().resource().threadId());
+        assertEquals(rootId, retracted.value().resource().parentMessageId());
+
+        final var listed = messages.list(channelId, 50, null, null).response();
+        assertEquals(2, listed.size());
+        listed.forEach((final var m) -> assertEquals("", m.resource().body()));
+    }
+
+    @Test
+    void retractIsRefusedForAnotherAuthorAndRemovalIsOnlyOnce() {
+        final var channelId = newChannelId("general");
+        final var authorId = newAgentId(agent("bot"));
+        final var otherId = newAgentId(agent("other"));
+        final var id = UUID.fromString(messages.create(message(channelId, authorId, "mine")).response()
+                .metadata().id());
+
+        assertEquals("FORBIDDEN", messages.retract(id, otherId, "2026-12-09T12:00:00Z").code());
+        assertEquals("mine", messages.get(id).response().resource().body());
+        assertEquals("NOT_FOUND", messages.retract(UUID.randomUUID(), authorId, "2026-12-09T12:00:00Z").code());
+        assertEquals("NOT_FOUND", messages.redact(UUID.randomUUID(), otherId, "2026-12-09T12:00:00Z").code());
+
+        assertTrue(messages.retract(id, authorId, "2026-12-09T12:00:00Z").succeeded());
+        assertEquals("CONFLICT", messages.retract(id, authorId, "2026-12-09T12:00:00Z").code());
+        assertEquals("CONFLICT", messages.redact(id, otherId, "2026-12-09T12:00:00Z").code());
+        assertEquals(MessageDto.REMOVAL_RETRACTED, messages.get(id).response().resource().removal());
+    }
+
+    @Test
     void authorizationSeparatesAdminFromAgent() {
         final var admin = new AuthPrincipal(UUID.randomUUID(), true);
         final var agent = new AuthPrincipal(UUID.randomUUID(), false);
@@ -476,8 +525,7 @@ class CoreServicesInMemoryTest {
     }
 
     private AgentDto agent(final String name, final String lifecycleState) {
-        return new AgentDto(name, "automated", null, null, null, null, "online", null,
-                lifecycleState, null, null, null, null, null, null, null);
+        return AgentDto.of(name, "automated", "online", lifecycleState);
     }
 
     private AgentCredentialDto credential(final String label) {
@@ -485,7 +533,8 @@ class CoreServicesInMemoryTest {
     }
 
     private ChannelDto channel(final String slug, final String name, final String visibility) {
-        return new ChannelDto(slug, name, visibility, "agent-1", false, null, null, null, null, null);
+        return new ChannelDto(slug, name, visibility, "agent-1", false, null, null, null, null, null, null, null, null,
+                null);
     }
 
     private MessageDto message(final String channelId, final String authorId, final String body) {

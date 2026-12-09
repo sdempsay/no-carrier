@@ -15,6 +15,7 @@ import org.dempsay.agenthub.api.model.MessageDtoStore;
 import org.dempsay.agenthub.core.WakeRules;
 import org.dempsay.agenthub.core.port.MessagePort;
 import org.dempsay.agenthub.core.port.NotificationPort;
+import org.dempsay.agenthub.core.port.Outcome;
 import org.dempsay.agenthub.core.port.PostedMessage;
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
 import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
@@ -26,6 +27,11 @@ import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
  * @since 1.0.0
  */
 public class MessageService implements MessagePort {
+    private static final String NOT_FOUND = "NOT_FOUND";
+    private static final String FORBIDDEN = "FORBIDDEN";
+    private static final String CONFLICT = "CONFLICT";
+    private static final String INTERNAL = "INTERNAL";
+
     private final IndexedMessageAccess access;
     private final NotificationPort notifications;
 
@@ -231,5 +237,44 @@ public class MessageService implements MessagePort {
             return ExceptionalResponse.failure();
         }
         return ExceptionalResponse.success(updateResponse.response());
+    }
+
+    @Override
+    public Outcome<AetherPersisted<MessageDto>> redact(final UUID messageId, final String redactedByAgentId,
+            final String redactedAt) {
+        return access.exclusive(() -> remove(messageId, null, redactedByAgentId, redactedAt,
+                MessageDto.REMOVAL_REDACTED));
+    }
+
+    @Override
+    public Outcome<AetherPersisted<MessageDto>> retract(final UUID messageId, final String authorAgentId,
+            final String retractedAt) {
+        return access.exclusive(() -> remove(messageId, authorAgentId, authorAgentId, retractedAt,
+                MessageDto.REMOVAL_RETRACTED));
+    }
+
+    private Outcome<AetherPersisted<MessageDto>> remove(final UUID messageId, final String requiredAuthorId,
+            final String removedByAgentId, final String removedAt, final String removal) {
+        final var found = access.read(messageId.toString());
+        if (found.wasError()) {
+            return Outcome.fail(NOT_FOUND, "Message not found");
+        }
+        final var message = found.response().resource();
+        if (Objects.nonNull(requiredAuthorId) && !requiredAuthorId.equals(message.authorAgentId())) {
+            return Outcome.fail(FORBIDDEN, "Only the author can retract a message");
+        }
+        if (Boolean.TRUE.equals(message.deleted())) {
+            return Outcome.fail(CONFLICT, "The message has already been removed");
+        }
+        if (access.beginWrite().wasError()) {
+            return Outcome.fail(INTERNAL, "Failed to remove message");
+        }
+        final var updated = access.store().update((final var e) -> { }, AetherPrincipal.system(),
+                messageId.toString(), message.tombstone(removedAt, removedByAgentId, removal), found.response().metadata().version(),
+                UpdateOptions.defaults());
+        if (updated.wasError() || access.observeWrite(updated.response()).wasError()) {
+            return Outcome.fail(INTERNAL, "Failed to remove message");
+        }
+        return Outcome.ok(updated.response());
     }
 }

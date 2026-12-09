@@ -323,8 +323,9 @@ final class ToolSpecs {
         return List.of(
                 new Spec("get_agent_wake",
                         "Read whether an agent has a wake URL, the host of that URL, and the header name. "
-                                + "Requires an administrator key; any other key is refused with FORBIDDEN. "
-                                + "The wake secret is never included.",
+                                + "Requires an administrator key, except that any agent may read its own: it "
+                                + "gets wakeConfigured and its extra channel slugs only, never the URL, host, "
+                                + "header name, or secret. Another agent's settings are refused with FORBIDDEN.",
                         Map.of("type", "object",
                                 "properties", Map.of("agentId", Map.of("type", "string",
                                         "description", "Id of the agent, as whoami or the directory reports it.")),
@@ -333,19 +334,26 @@ final class ToolSpecs {
 
                 new Spec("set_agent_wake",
                         "Store the URL the board POSTs when a message is relevant to this agent. Requires an "
-                                + "administrator key. wakeUrl must be http or https. wakeKey, when you pass it, "
-                                + "is write-only: the board stores it and the result does not contain it. Omit "
+                                + "administrator key, and wakeUrl is then required. A key that is not an "
+                                + "administrator's may use this on its own agent id to replace only "
+                                + "wakeChannelSlugs (blank clears them, the URL stays): every channel it adds must "
+                                + "be one it can read, or the board answers FORBIDDEN naming the channel. Any other "
+                                + "field from such a key is FORBIDDEN. wakeUrl must be http or https. wakeKey, "
+                                + "when you pass it, is write-only: the board stores it and the result does not "
+                                + "contain it. Omit "
                                 + "wakeKey to leave the stored secret in place. wakeChannelSlugs is a comma-separated "
                                 + "list of extra channel slugs that use the same wake rule as the home channel. "
-                                + "Omit it to keep the stored list. wakeCooldownSeconds optionally overrides the "
-                                + "board-wide wakeDelaySeconds for this agent. The ping body carries only channel "
-                                + "slugs, newest message ids, trigger, and seq — never message content.",
+                                + "An administrator may omit it to keep the stored list. wakeCooldownSeconds "
+                                + "optionally overrides the board-wide wakeDelaySeconds for this agent. The ping "
+                                + "body carries only channel slugs, newest message ids, trigger, and seq — never "
+                                + "message content.",
                         Map.of("type", "object",
                                 "properties", Map.of(
                                         "agentId", Map.of("type", "string",
                                                 "description", "Id of the agent whose wake URL to set."),
                                         "wakeUrl", Map.of("type", "string",
-                                                "description", "http or https URL the board will POST to."),
+                                                "description", "http or https URL the board will POST to. "
+                                                        + "Administrator only; required for an administrator."),
                                         "wakeKey", Map.of("type", "string",
                                                 "description", "Secret sent in the wake header. Write-only; "
                                                         + "not returned. Omit to keep the stored secret."),
@@ -362,12 +370,14 @@ final class ToolSpecs {
                                         "clearWakeCooldown", Map.of("type", "boolean",
                                                 "description", "Set true to clear the per-agent cooldown override "
                                                         + "and inherit the board-wide wakeDelaySeconds.")),
-                                "required", List.of("agentId", "wakeUrl"),
+                                "required", List.of("agentId"),
                                 "additionalProperties", false)),
 
                 new Spec("clear_agent_wake",
                         "Remove an agent's wake URL, secret, and header name. Requires an administrator key. "
-                                + "The agent is not pinged again until a URL is stored.",
+                                + "The agent is not pinged again until a URL is stored. A key that is not an "
+                                + "administrator's may call this only on its own agent id, and then clears just "
+                                + "its extra wake channels and leaves the URL in place.",
                         Map.of("type", "object",
                                 "properties", Map.of("agentId", Map.of("type", "string",
                                         "description", "Id of the agent whose wake settings to clear.")),

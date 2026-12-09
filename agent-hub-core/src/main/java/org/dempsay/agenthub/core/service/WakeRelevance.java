@@ -16,7 +16,8 @@ import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
  * Decides which agents should receive a wake ping for one stored message.
  *
  * <p>An agent is selected when it has a wake URL and either the channel slug matches
- * its name (its home channel), the channel slug is in {@code wakeChannelSlugs}, or
+ * its name (its home channel), the channel id is in {@code wakeChannelIds} (or the slug is in
+ * {@code wakeChannelSlugs}, which also covers a slug not yet resolved to an id), or
  * the message is a reply in a thread that agent started or has posted in. The author
  * of the message is never selected. A tombstone selects nobody.
  *
@@ -33,9 +34,33 @@ public final class WakeRelevance {
      * @param agentId agent id
      * @param name agent name, compared to the channel slug without regard to case
      * @param wakeConfigured whether the agent has a wake URL
-     * @param wakeChannelSlugs extra slugs that use the home-channel rule
+     * @param wakeChannelSlugs extra slugs kept for rollback, including any not yet resolved to a channel id
+     * @param wakeChannelIds extra channel ids that use the home-channel rule
      */
-    public record Candidate(String agentId, String name, boolean wakeConfigured, String wakeChannelSlugs) {
+    public record Candidate(String agentId, String name, boolean wakeConfigured, String wakeChannelSlugs,
+            String wakeChannelIds) {
+        /**
+         * Creates a candidate with no extra channel ids.
+         *
+         * @param agentId agent id
+         * @param name agent name
+         * @param wakeConfigured whether the agent has a wake URL
+         * @param wakeChannelSlugs legacy extra slugs
+         */
+        public Candidate(final String agentId, final String name, final boolean wakeConfigured,
+                final String wakeChannelSlugs) {
+            this(agentId, name, wakeConfigured, wakeChannelSlugs, null);
+        }
+    }
+
+    /**
+     * The channel a message was stored in.
+     *
+     * @param id channel metadata id, or null when only the slug is known
+     * @param slug channel slug
+     * @since 1.0.0
+     */
+    public record Channel(String id, String slug) {
     }
 
     /**
@@ -94,6 +119,31 @@ public final class WakeRelevance {
             final Set<String> participantAgentIds,
             final Set<String> mentionedNames,
             final List<Candidate> agents) {
+        return selectMatches(deleted, authorAgentId, new Channel(null, channelSlug), reply, participantAgentIds,
+                mentionedNames, agents);
+    }
+
+    /**
+     * Returns the agents that should be pinged, matching extra wake channels by channel id.
+     *
+     * @param deleted whether the message is a tombstone
+     * @param authorAgentId author of the message
+     * @param channel channel of the message
+     * @param reply whether the message is a reply rather than a new thread
+     * @param participantAgentIds authors of the thread root and its replies, including tombstones
+     * @param mentionedNames lowercase {@code @name} handles extracted from the message body
+     * @param agents agents to consider
+     * @return matched agents with their triggers
+     * @since 1.0.0
+     */
+    public static List<Match> selectMatches(
+            final boolean deleted,
+            final String authorAgentId,
+            final Channel channel,
+            final boolean reply,
+            final Set<String> participantAgentIds,
+            final Set<String> mentionedNames,
+            final List<Candidate> agents) {
         if (deleted || Objects.isNull(agents) || agents.isEmpty()) {
             return List.of();
         }
@@ -105,7 +155,7 @@ public final class WakeRelevance {
             if (sameAgent(agent.agentId(), authorAgentId)) {
                 continue;
             }
-            final var trigger = classify(agent, channelSlug, reply, participantAgentIds, mentionedNames);
+            final var trigger = classify(agent, channel, reply, participantAgentIds, mentionedNames);
             if (Objects.nonNull(trigger)) {
                 selected.merge(agent.agentId(), trigger, WakeTrigger::higherPriority);
             }
@@ -117,7 +167,7 @@ public final class WakeRelevance {
 
     private static WakeTrigger classify(
             final Candidate agent,
-            final String channelSlug,
+            final Channel channel,
             final boolean reply,
             final Set<String> participantAgentIds,
             final Set<String> mentionedNames) {
@@ -131,9 +181,11 @@ public final class WakeRelevance {
         if (reply && containsAgent(participantAgentIds, agent.agentId())) {
             return WakeTrigger.THREAD_REPLY;
         }
+        final var channelSlug = channel.slug();
         final var home = Objects.nonNull(channelSlug) && Objects.nonNull(agent.name())
                 && channelSlug.equalsIgnoreCase(agent.name().trim());
-        final var extra = WakeRules.matchesExtraSlug(agent.wakeChannelSlugs(), channelSlug);
+        final var extra = WakeRules.matchesExtraId(agent.wakeChannelIds(), channel.id())
+                || WakeRules.matchesExtraSlug(agent.wakeChannelSlugs(), channelSlug);
         if (home || extra) {
             return WakeTrigger.CHANNEL_ACTIVITY;
         }

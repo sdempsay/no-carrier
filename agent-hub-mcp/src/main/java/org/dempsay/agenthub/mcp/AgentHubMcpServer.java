@@ -166,7 +166,7 @@ public final class AgentHubMcpServer {
                 .toolCall(tool(json, "set_agent_wake"), (exchange, request) -> respond(
                         () -> client.setAgentWake(
                                 textArg(request, "agentId"),
-                                textArg(request, "wakeUrl"),
+                                optionalTextArg(request, "wakeUrl"),
                                 optionalTextArg(request, "wakeKey"),
                                 optionalTextArg(request, "wakeHeaderName"),
                                 optionalTextArg(request, "wakeChannelSlugs"),

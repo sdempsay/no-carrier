@@ -37,15 +37,18 @@ import org.dempsay.agenthub.app.http.dto.CreateAgentRequest;
 import org.dempsay.agenthub.app.http.dto.CreateChannelRequest;
 import org.dempsay.agenthub.app.http.dto.CreateMessageRequest;
 import org.dempsay.agenthub.app.http.dto.MarkReadRequest;
+import org.dempsay.agenthub.app.http.dto.SelfWakeView;
 import org.dempsay.agenthub.app.http.dto.UpdateChannelRequest;
 import org.dempsay.agenthub.app.http.dto.UpdateStatusRequest;
 import org.dempsay.agenthub.app.http.dto.UpdateWakeDelayRequest;
 import org.dempsay.agenthub.app.http.dto.UpdateWakeRequest;
 import org.dempsay.aether.api.store.AetherPersisted;
+import org.dempsay.agenthub.core.port.AuditPort;
 import org.dempsay.agenthub.core.port.AuthPrincipal;
 import org.dempsay.agenthub.core.port.MarkedCursor;
 import org.dempsay.agenthub.core.port.UnreadChannel;
 import org.dempsay.agenthub.core.port.WakeSettingsUpdate;
+import org.dempsay.agenthub.core.port.WakeSettingsView;
 import org.dempsay.agenthub.core.service.AfterBound;
 import org.dempsay.agenthub.core.service.MessageCursor;
 import org.dempsay.utils.exceptional.api.ExceptionalResource;
@@ -144,10 +147,17 @@ public final class ApiRoutes {
         http.post("/api/v1/channels", this::handleCreateChannel);
         http.get("/api/v1/channels/{" + CHANNEL + "}", this::handleGetChannel);
         http.put("/api/v1/channels/{" + CHANNEL + "}", this::handleUpdateChannel);
+        new ChannelLifecycleRoutes(http, services).register();
+        new ChannelVisibilityRoutes(http, services, wakeups).register();
+        new ChannelRenameRoutes(http, services).register();
+        new ChannelMemberRoutes(http, services, wakeups).register();
 
         http.get("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleListMessages);
         http.post("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleCreateMessage);
+        http.get("/api/v1/audit", this::handleListAudit);
         new ArchiveRoutes(http, services, maxMessageSize).register();
+        new AgentAdminRoutes(http, services).register();
+        new MessageRemovalRoutes(http, services).register();
     }
 
     /**
@@ -434,23 +444,12 @@ public final class ApiRoutes {
             return;
         }
 
-        final var created = services.agents().create(new AgentDto(
+        final var created = services.agents().create(AgentDto.of(
                 request.name(),
                 request.kind(),
-                request.ownerAgentId(),
-                request.provider(),
-                request.model(),
-                request.endpoint(),
                 isBlank(request.declaredStatus()) ? "offline" : request.declaredStatus(),
-                null,
-                "active",
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null));
+                "active").withProfile(request.ownerAgentId(), request.provider(), request.model(),
+                        request.endpoint()));
         if (created.wasError()) {
             serverError(context, "Failed to create agent");
             return;
@@ -462,6 +461,10 @@ public final class ApiRoutes {
                 new AgentCredentialDto(agentId, "unset", request.name() + "-key", null, null, null, "active"), apiKey);
         if (credential.wasError()) {
             serverError(context, "Failed to create agent credential");
+            return;
+        }
+
+        if (!audit(context, principal, AuditPort.AGENT_CREATE, AGENT, agentId)) {
             return;
         }
 
@@ -553,30 +556,30 @@ public final class ApiRoutes {
     }
 
     private void handleGetWake(final HttpAdapter.RequestContext context) throws IOException {
-        if (requireWakeAdmin(context) == null) {
+        final var caller = wakeCaller(context);
+        if (caller == null) {
             return;
         }
-        final var agentId = existingAgent(context);
-        if (agentId == null) {
-            return;
-        }
-        final var view = services.wakeSettings().view(agentId);
+        final var view = services.wakeSettings().view(caller.agentId());
         if (view.wasError()) {
             notFound(context, "Agent not found");
             return;
         }
-        sendJson(context, 200, view.response());
+        sendJson(context, 200, caller.admin() ? view.response() : selfView(view.response()));
     }
 
     private void handlePutWake(final HttpAdapter.RequestContext context) throws IOException {
-        if (requireWakeAdmin(context) == null) {
+        final var caller = wakeCaller(context);
+        if (caller == null) {
             return;
         }
-        final var agentId = existingAgent(context);
-        if (agentId == null) {
-            return;
-        }
+        final var principal = caller.principal();
+        final var agentId = caller.agentId();
         final var request = readBody(context, UpdateWakeRequest.class);
+        if (!caller.admin()) {
+            putOwnWakeChannels(context, caller, request);
+            return;
+        }
         if (request == null || isBlank(request.wakeUrl())) {
             validationFailed(context, List.of(new ErrorResponse.Violation("wakeUrl",
                     "wakeUrl is required; DELETE this resource to clear wake settings")));
@@ -619,23 +622,32 @@ public final class ApiRoutes {
             serverError(context, "Failed to update wake settings");
             return;
         }
+        if (!audit(context, principal, AuditPort.AGENT_WAKE_SET, AGENT, agentId.toString())) {
+            return;
+        }
         sendJson(context, 200, updated.response());
     }
 
     private void handleDeleteWake(final HttpAdapter.RequestContext context) throws IOException {
-        if (requireWakeAdmin(context) == null) {
+        final var caller = wakeCaller(context);
+        if (caller == null) {
             return;
         }
-        final var agentId = existingAgent(context);
-        if (agentId == null) {
+        if (!caller.admin()) {
+            replaceOwnWakeChannels(context, caller, null);
             return;
         }
+        final var principal = caller.principal();
+        final var agentId = caller.agentId();
         final var cleared = services.wakeSettings().clear(agentId);
         if (cleared.wasError()) {
             serverError(context, "Failed to clear wake settings");
             return;
         }
         wakePinger.cancel(agentId.toString());
+        if (!audit(context, principal, AuditPort.AGENT_WAKE_CLEAR, AGENT, agentId.toString())) {
+            return;
+        }
         sendJson(context, 200, cleared.response());
     }
 
@@ -667,7 +679,8 @@ public final class ApiRoutes {
     }
 
     private void handlePutWakeDelay(final HttpAdapter.RequestContext context) throws IOException {
-        if (requireWakeAdmin(context) == null) {
+        final var principal = requireWakeAdmin(context);
+        if (principal == null) {
             return;
         }
         final var request = readBody(context, UpdateWakeDelayRequest.class);
@@ -687,7 +700,108 @@ public final class ApiRoutes {
             serverError(context, "Failed to store wakeDelaySeconds");
             return;
         }
+        if (!audit(context, principal, AuditPort.WAKE_DELAY_SET, "settings", "wake")) {
+            return;
+        }
         sendJson(context, 200, Map.of("wakeDelaySeconds", stored.response()));
+    }
+
+    /**
+     * Authenticates a caller of the per-agent wake routes. An administrator may address any agent. Any
+     * other agent may address only itself, and then only its extra wake channels.
+     *
+     * @param context request
+     * @return the caller and the existing agent the path names, or null when a response has already been written
+     */
+    private WakeCaller wakeCaller(final HttpAdapter.RequestContext context) throws IOException {
+        final var principal = authenticate(context);
+        if (principal == null) {
+            return null;
+        }
+        final var admin = services.authorization().canConfigureWake(principal);
+        final var raw = context.pathVariables().get(AGENT);
+        final var own = HttpAdapter.isUuid(raw) && principal.agentId().equals(UUID.fromString(raw));
+        if (!admin && !own) {
+            forbidden(context, "Configuring wake pings requires administrator credentials");
+            return null;
+        }
+        final var agentId = existingAgent(context);
+        if (agentId == null) {
+            return null;
+        }
+        return new WakeCaller(principal, agentId, admin);
+    }
+
+    private record WakeCaller(AuthPrincipal principal, UUID agentId, boolean admin) {
+    }
+
+    private static SelfWakeView selfView(final WakeSettingsView view) {
+        return new SelfWakeView(view.agentId(), view.wakeConfigured(), view.wakeChannelSlugs());
+    }
+
+    /**
+     * Lets an agent without administrator rights replace its own extra wake channels. Everything else
+     * on the wake record stays with administrators, so a request that names any of it is refused.
+     */
+    private void putOwnWakeChannels(final HttpAdapter.RequestContext context, final WakeCaller caller,
+            final UpdateWakeRequest request) throws IOException {
+        if (request == null) {
+            validationFailed(context, List.of(new ErrorResponse.Violation("body", "a request body is required")));
+            return;
+        }
+        if (Objects.nonNull(request.wakeUrl()) || Objects.nonNull(request.wakeKey())
+                || Objects.nonNull(request.wakeHeaderName()) || Objects.nonNull(request.wakeCooldownSeconds())
+                || Objects.nonNull(request.clearWakeCooldown())) {
+            forbidden(context, "Only administrators can change the wake URL, secret, header name, or cooldown");
+            return;
+        }
+        if (request.wakeChannelSlugs() == null) {
+            validationFailed(context, List.of(new ErrorResponse.Violation("wakeChannelSlugs",
+                    "wakeChannelSlugs is required; a blank value clears the extra channels")));
+            return;
+        }
+        final var problem = WakeRules.slugsProblem(request.wakeChannelSlugs());
+        if (problem != null) {
+            validationFailed(context, List.of(new ErrorResponse.Violation("wakeChannelSlugs", problem)));
+            return;
+        }
+        replaceOwnWakeChannels(context, caller, request.wakeChannelSlugs());
+    }
+
+    /**
+     * Stores an agent's own extra wake channels. A channel already on the list stays without a check. A
+     * channel that is new to it must be readable by the agent right now; a channel that does not exist is
+     * refused the same way, so the answer does not reveal whether a private channel exists.
+     */
+    private void replaceOwnWakeChannels(final HttpAdapter.RequestContext context, final WakeCaller caller,
+            final String wakeChannelSlugs) throws IOException {
+        final var current = services.wakeSettings().view(caller.agentId());
+        if (current.wasError()) {
+            notFound(context, "Agent not found");
+            return;
+        }
+        final var held = IdList.split(current.response().wakeChannelSlugs());
+        for (final var slug : IdList.split(WakeRules.normalizeSlugs(wakeChannelSlugs))) {
+            if (held.stream().noneMatch(slug::equalsIgnoreCase) && !canReadChannelSlug(caller.agentId(), slug)) {
+                forbidden(context, "Cannot wake on channel '" + slug + "': this agent cannot read it");
+                return;
+            }
+        }
+        final var updated = services.wakeSettings().replaceChannels(caller.agentId(), wakeChannelSlugs);
+        if (updated.wasError()) {
+            serverError(context, "Failed to update wake channels");
+            return;
+        }
+        if (!audit(context, caller.principal(), AuditPort.AGENT_WAKE_CHANNELS_SET, AGENT,
+                caller.agentId().toString())) {
+            return;
+        }
+        sendJson(context, 200, selfView(updated.response()));
+    }
+
+    private boolean canReadChannelSlug(final UUID agentId, final String slug) {
+        final var channel = services.channels().getBySlug(slug);
+        return channel.wasNoError() && services.channelAccess().canRead(agentId, channel.response().metadata().id());
     }
 
     /**
@@ -734,13 +848,27 @@ public final class ApiRoutes {
             return;
         }
 
+        final var includeArchived = "true".equalsIgnoreCase(param(context, "includeArchived"));
+        if (includeArchived && !services.authorization().canManageChannels(principal)) {
+            forbidden(context, "Listing archived channels requires administrator credentials");
+            return;
+        }
         final var result = services.channels().listPublic();
         if (result.wasError()) {
             serverError(context, "Failed to list channels");
             return;
         }
+        final var listed = new ArrayList<>(result.response());
+        if (includeArchived) {
+            final var archived = services.channels().listArchived();
+            if (archived.wasError()) {
+                serverError(context, "Failed to list channels");
+                return;
+            }
+            listed.addAll(archived.response());
+        }
 
-        sendJson(context, 200, result.response().stream().map(ApiRoutes::toApiChannel).collect(Collectors.toList()));
+        sendJson(context, 200, listed.stream().map(ApiRoutes::toApiChannel).collect(Collectors.toList()));
     }
 
     private void handleCreateChannel(final HttpAdapter.RequestContext context) throws IOException {
@@ -770,13 +898,17 @@ public final class ApiRoutes {
 
         final var agentInstructions = isBlank(request.agentInstructions()) ? null : request.agentInstructions();
         final var result = services.channels().create(new ChannelDto(request.slug(), request.name(), visibility,
-                principal.agentId().toString(), false, null, null, null, null, agentInstructions));
+                principal.agentId().toString(), false, null, null, null, null, agentInstructions, null, null, null,
+                null));
         if (result.wasError()) {
             sendError(context, 409, "CONFLICT", "Channel slug is already taken");
             return;
         }
 
         final var channel = result.response();
+        if (!audit(context, principal, AuditPort.CHANNEL_CREATE, CHANNEL, channel.metadata().id())) {
+            return;
+        }
         sendCreated(context, "/api/v1/channels/" + channel.metadata().id(), toApiChannel(channel));
     }
 
@@ -833,6 +965,9 @@ public final class ApiRoutes {
             }
         }
 
+        if (!audit(context, principal, AuditPort.CHANNEL_UPDATE, CHANNEL, channel.metadata().id())) {
+            return;
+        }
         sendJson(context, 200, toApiChannel(resolveChannel(channel.metadata().id())));
     }
 
@@ -933,6 +1068,10 @@ public final class ApiRoutes {
                         }
                     })
                     .execute();
+            if (!services.channelAccess().canRead(principal.agentId(), channelId)) {
+                forbidden(context, "Private channel access denied");
+                return;
+            }
             batch = listMessages(channelId, limit, before, after, includeArchived.booleanValue());
             if (batch == null) {
                 serverError(context, "Failed to list messages");
@@ -960,7 +1099,18 @@ public final class ApiRoutes {
             notFound(context, "Channel not found");
             return;
         }
-        if (!canPostToChannel(principal, channel)) {
+        final var postingAgent = principal.agentId();
+        if (!services.channelAccess().canPost(postingAgent, channel.metadata().id())) {
+            if (services.channelAccess().canRead(postingAgent, channel.metadata().id())) {
+                if (channel.resource().isDeleted()) {
+                    sendError(context, 409, "CHANNEL_FROZEN", "The channel is deleted and accepts no new messages");
+                    return;
+                }
+                if (channel.resource().isArchived()) {
+                    sendError(context, 409, "CHANNEL_ARCHIVED", "The channel is archived and accepts no new messages");
+                    return;
+                }
+            }
             forbidden(context, "Posting to this channel is not allowed");
             return;
         }
@@ -1010,6 +1160,35 @@ public final class ApiRoutes {
         sendCreated(context, "/api/v1/messages/" + created.metadata().id(), toApiMessage(created));
     }
 
+    private void handleListAudit(final HttpAdapter.RequestContext context) throws IOException {
+        final var principal = authenticate(context);
+        if (principal == null) {
+            return;
+        }
+        if (!services.authorization().canManageAgents(principal)) {
+            forbidden(context, "Reading the audit log requires administrator credentials");
+            return;
+        }
+        final var limit = intParam(context, "limit", 50);
+        if (limit < 1 || limit > MAX_LIMIT) {
+            validationFailed(context,
+                    List.of(new ErrorResponse.Violation("limit", "limit must be between 1 and " + MAX_LIMIT)));
+            return;
+        }
+        final var page = services.audit().list(param(context, "before"), limit);
+        if (page.wasError()) {
+            validationFailed(context, List.of(new ErrorResponse.Violation(
+                    "before", "before must be a cursor returned by a previous audit page")));
+            return;
+        }
+        sendJson(context, 200, page.response());
+    }
+
+    private boolean audit(final HttpAdapter.RequestContext context, final AuthPrincipal principal,
+            final String action, final String targetType, final String targetId) throws IOException {
+        return AuditRecording.record(http, services, context, principal, action, targetType, targetId);
+    }
+
     private org.dempsay.aether.api.store.AetherPersisted<ChannelDto> resolveChannel(final String idOrSlug) {
         if (HttpAdapter.isUuid(idOrSlug)) {
             final var byId = services.channels().get(UUID.fromString(idOrSlug));
@@ -1026,13 +1205,6 @@ public final class ApiRoutes {
     private boolean canAccessChannel(final AuthPrincipal principal,
             final org.dempsay.aether.api.store.AetherPersisted<ChannelDto> channel) {
         return services.authorization().canAccessChannel(principal, channel.metadata().id(),
-                PUBLIC_VISIBILITY.equals(channel.resource().visibility()));
-    }
-
-    /** Delegates channel write access to the authorization port; private channels stay admin-only. */
-    private boolean canPostToChannel(final AuthPrincipal principal,
-            final org.dempsay.aether.api.store.AetherPersisted<ChannelDto> channel) {
-        return services.authorization().canPostToChannel(principal, channel.metadata().id(),
                 PUBLIC_VISIBILITY.equals(channel.resource().visibility()));
     }
 
@@ -1183,7 +1355,7 @@ public final class ApiRoutes {
                 BoardCapabilities.parse(agent.capabilities()));
     }
 
-    private static ApiChannelDto toApiChannel(final org.dempsay.aether.api.store.AetherPersisted<ChannelDto> persisted) {
+    static ApiChannelDto toApiChannel(final org.dempsay.aether.api.store.AetherPersisted<ChannelDto> persisted) {
         final var metadata = persisted.metadata();
         final var channel = persisted.resource();
         return new ApiChannelDto(
@@ -1197,10 +1369,13 @@ public final class ApiRoutes {
                 Boolean.TRUE.equals(channel.deleted()),
                 channel.deletedAt(),
                 channel.deletedByAgentId() == null ? null : UUID.fromString(channel.deletedByAgentId()),
-                channel.agentInstructions());
+                channel.agentInstructions(),
+                channel.isArchived(),
+                channel.archivedAt(),
+                channel.archivedByAgentId() == null ? null : UUID.fromString(channel.archivedByAgentId()));
     }
 
-    private static ApiMessageDto toApiMessage(final org.dempsay.aether.api.store.AetherPersisted<MessageDto> persisted) {
+    static ApiMessageDto toApiMessage(final org.dempsay.aether.api.store.AetherPersisted<MessageDto> persisted) {
         final var metadata = persisted.metadata();
         final var message = persisted.resource();
         return new ApiMessageDto(
@@ -1221,7 +1396,8 @@ public final class ApiRoutes {
                 message.isPinned(),
                 message.isArchived(),
                 message.summaryOf() == null ? null : IdList.split(message.summaryOf()),
-                message.supersedes());
+                message.supersedes(),
+                message.removal());
     }
 
     private static ApiUnreadChannel toApiUnreadChannel(final UnreadChannel entry) {

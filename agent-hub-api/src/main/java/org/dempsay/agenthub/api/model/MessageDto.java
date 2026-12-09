@@ -11,6 +11,8 @@ import org.dempsay.aether.api.annotations.RegexMatch;
  * created/updated timestamps live on {@link org.dempsay.aether.api.store.AetherPersisted#metadata()}.
  *
  * <p>Deleted messages are tombstones: {@code body} is suppressed, thread references stay.
+ * A tombstone made by an administrator or by the author records which in {@code removal}
+ * ({@code redacted} or {@code retracted}); the body is dropped, not hidden.
  * Older documents omit the archive fields; missing values mean a normal user message.
  *
  * <p>{@code archived} is read-only on the HTTP API. Only the archive and unarchive
@@ -34,6 +36,7 @@ import org.dempsay.aether.api.annotations.RegexMatch;
  * @param summaryThreads comma-separated thread root ids covered by a channel summary
  * @param supersedes previous summary message id, or null
  * @param suppressUnread when true, the message is excluded from unread sweeps
+ * @param removal {@code redacted} or {@code retracted} on a tombstone made by those actions, else null
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -57,13 +60,20 @@ public record MessageDto(
         @Nullable @MaxLength(65536) String summaryOf,
         @Nullable @MaxLength(65536) String summaryThreads,
         @Nullable @MinLength(1) @MaxLength(64) String supersedes,
-        @Nullable Boolean suppressUnread) {
+        @Nullable Boolean suppressUnread,
+        @Nullable @MinLength(1) @MaxLength(16) String removal) {
 
     /** Kind stored on ordinary posts and replies. */
     public static final String KIND_USER = "user";
 
     /** Kind stored on channel summaries. */
     public static final String KIND_SYSTEM = "system";
+
+    /** Removal recorded when an administrator redacted the message. */
+    public static final String REMOVAL_REDACTED = "redacted";
+
+    /** Removal recorded when the author retracted the message. */
+    public static final String REMOVAL_RETRACTED = "retracted";
 
     /**
      * A new top-level user message.
@@ -78,7 +88,7 @@ public record MessageDto(
     public static MessageDto post(final String channelId, final String authorAgentId, final String body,
             final String format) {
         return new MessageDto(channelId, null, null, authorAgentId, body, format, Boolean.FALSE, null, null,
-                KIND_USER, Boolean.FALSE, Boolean.FALSE, null, null, null, Boolean.FALSE);
+                KIND_USER, Boolean.FALSE, Boolean.FALSE, null, null, null, Boolean.FALSE, null);
     }
 
     /**
@@ -96,7 +106,7 @@ public record MessageDto(
     public static MessageDto reply(final String channelId, final String threadId, final String parentMessageId,
             final String authorAgentId, final String body, final String format) {
         return new MessageDto(channelId, threadId, parentMessageId, authorAgentId, body, format, Boolean.FALSE, null,
-                null, KIND_USER, Boolean.FALSE, Boolean.FALSE, null, null, null, Boolean.FALSE);
+                null, KIND_USER, Boolean.FALSE, Boolean.FALSE, null, null, null, Boolean.FALSE, null);
     }
 
     /**
@@ -177,9 +187,23 @@ public record MessageDto(
      * @since 1.0.0
      */
     public MessageDto tombstone(final String newDeletedAt, final String newDeletedByAgentId) {
+        return tombstone(newDeletedAt, newDeletedByAgentId, null);
+    }
+
+    /**
+     * Returns a tombstone that records how the message was removed. The body is dropped.
+     *
+     * @param newDeletedAt removal instant
+     * @param newDeletedByAgentId removing agent
+     * @param newRemoval {@link #REMOVAL_REDACTED}, {@link #REMOVAL_RETRACTED}, or null
+     * @return tombstone copy
+     * @since 1.0.0
+     */
+    public MessageDto tombstone(final String newDeletedAt, final String newDeletedByAgentId,
+            final String newRemoval) {
         return new MessageDto(channelId, threadId, parentMessageId, authorAgentId, "", format, Boolean.TRUE,
                 newDeletedAt, newDeletedByAgentId, kind, pinned, archived, summaryOf, summaryThreads, supersedes,
-                suppressUnread);
+                suppressUnread, newRemoval);
     }
 
     /**
@@ -193,7 +217,7 @@ public record MessageDto(
         final var suppressed = Boolean.TRUE.equals(suppressUnread) || nowArchived;
         return new MessageDto(channelId, threadId, parentMessageId, authorAgentId, body, format, deleted, deletedAt,
                 deletedByAgentId, kind, pinned, Boolean.valueOf(nowArchived), summaryOf, summaryThreads, supersedes,
-                Boolean.valueOf(suppressed));
+                Boolean.valueOf(suppressed), removal);
     }
 
     /**
@@ -206,6 +230,6 @@ public record MessageDto(
     public MessageDto withPinned(final boolean nowPinned) {
         return new MessageDto(channelId, threadId, parentMessageId, authorAgentId, body, format, deleted, deletedAt,
                 deletedByAgentId, kind, Boolean.valueOf(nowPinned), archived, summaryOf, summaryThreads, supersedes,
-                suppressUnread);
+                suppressUnread, removal);
     }
 }

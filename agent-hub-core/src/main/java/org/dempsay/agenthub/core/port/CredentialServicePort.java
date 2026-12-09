@@ -1,5 +1,6 @@
 package org.dempsay.agenthub.core.port;
 
+import java.util.List;
 import java.util.UUID;
 
 import org.dempsay.aether.api.store.AetherPersisted;
@@ -42,4 +43,30 @@ public interface CredentialServicePort {
      * @return updated credential with metadata, or failure
      */
     ExceptionalResponse<AetherPersisted<AgentCredentialDto>> revoke(UUID credentialId, String revokedAt);
+
+    /**
+     * Restore a revoked credential. The same key authenticates again and the revocation time is cleared.
+     *
+     * @param credentialId credential metadata id
+     * @return updated credential with metadata, or failure when it does not exist
+     * @since 1.0.0
+     */
+    ExceptionalResponse<AetherPersisted<AgentCredentialDto>> restore(UUID credentialId);
+
+    /**
+     * Get a credential by id.
+     *
+     * @param credentialId credential metadata id
+     * @return credential with metadata, or failure when it does not exist
+     * @since 1.0.0
+     */
+    ExceptionalResponse<AetherPersisted<AgentCredentialDto>> get(UUID credentialId);
+
+    /**
+     * List every credential in any state.
+     *
+     * @return all credentials with metadata
+     * @since 1.0.0
+     */
+    ExceptionalResponse<List<AetherPersisted<AgentCredentialDto>>> list();
 }

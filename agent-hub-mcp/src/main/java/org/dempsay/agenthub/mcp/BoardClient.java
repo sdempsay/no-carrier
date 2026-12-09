@@ -379,8 +379,11 @@ final class BoardClient {
     /**
      * Stores a wake URL, optional extra channel slugs, and optional per-agent cooldown override.
      *
+     * <p>An agent changing its own extra channels sends only {@code wakeChannelSlugs} and leaves
+     * {@code wakeUrl} null. The board refuses a null URL from an administrator.
+     *
      * @param agentId agent id
-     * @param wakeUrl http or https URL
+     * @param wakeUrl http or https URL, or null to send none
      * @param wakeKey secret, or null to leave it
      * @param wakeHeaderName header name, or null to leave it
      * @param wakeChannelSlugs extra slugs, or null to leave them
@@ -394,7 +397,9 @@ final class BoardClient {
             final String wakeHeaderName, final String wakeChannelSlugs, final Integer wakeCooldownSeconds,
             final Boolean clearWakeCooldown) throws IOException {
         final var request = new JsonObject();
-        request.addProperty("wakeUrl", wakeUrl);
+        if (wakeUrl != null) {
+            request.addProperty("wakeUrl", wakeUrl);
+        }
         if (wakeKey != null) {
             request.addProperty("wakeKey", wakeKey);
         }
@@ -414,7 +419,8 @@ final class BoardClient {
     }
 
     /**
-     * Clears an agent's wake settings.
+     * Clears an agent's wake settings. For an agent that is not an administrator, the board clears only
+     * its extra wake channels.
      *
      * @param agentId agent id
      * @return the safe view, or the board's error object

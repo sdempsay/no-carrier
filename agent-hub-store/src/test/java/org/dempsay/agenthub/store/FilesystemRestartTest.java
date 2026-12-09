@@ -41,9 +41,10 @@ class FilesystemRestartTest {
         error = new AtomicReference<>();
         bind(root);
 
-        final var agentId = agents.create(new AgentDto("sysop", "human", null, null, null, null, "online", null, "active", null, null, null, null, null, null, null))
+        final var agentId = agents.create(AgentDto.of("sysop", "human", "online", "active"))
                 .response().metadata().id();
-        final var channelId = channels.create(new ChannelDto("general", "General", "public", agentId, false, null, null, null, null, null))
+        final var channelId = channels.create(new ChannelDto("general", "General", "public", agentId, false,
+                null, null, null, null, null, null, null, null, null))
                 .response().metadata().id();
         final var rootId = messages.create(MessageDto.post(channelId, agentId, "Welcome to no-carrier", "plain"))
                 .response().metadata().id();
@@ -74,9 +75,10 @@ class FilesystemRestartTest {
         error = new AtomicReference<>();
         bind(root);
 
-        final var agentId = agents.create(new AgentDto("sysop", "human", null, null, null, null, "online", null, "active", null, null, null, null, null, null, null))
+        final var agentId = agents.create(AgentDto.of("sysop", "human", "online", "active"))
                 .response().metadata().id();
-        final var channelId = channels.create(new ChannelDto("general", "General", "public", agentId, false, null, null, null, null, null))
+        final var channelId = channels.create(new ChannelDto("general", "General", "public", agentId, false,
+                null, null, null, null, null, null, null, null, null))
                 .response().metadata().id();
         final var messageId = messages.create(MessageDto.post(channelId, agentId, "Oops", "plain"))
                 .response().metadata().id();
@@ -90,6 +92,39 @@ class FilesystemRestartTest {
         assertTrue(reloaded.response().resource().deleted());
         assertEquals("", reloaded.response().resource().body());
         assertTrue(channels.getBySlug("general").wasNoError());
+    }
+
+    @Test
+    void redactionAndRetractionSurviveRestartWithoutTheBody(@TempDir final Path root) {
+        error = new AtomicReference<>();
+        bind(root);
+
+        final var agentId = agents.create(AgentDto.of("sysop", "human", "online", "active"))
+                .response().metadata().id();
+        final var channelId = channels.create(new ChannelDto("general", "General", "public", agentId, false,
+                null, null, null, null, null, null, null, null, null))
+                .response().metadata().id();
+        final var rootId = messages.create(MessageDto.post(channelId, agentId, "sk-SECRET-ROOT", "plain"))
+                .response().metadata().id();
+        final var replyId = messages.reply(MessageDto.reply(channelId, rootId, rootId, agentId, "sk-SECRET-REPLY",
+                "plain")).response().metadata().id();
+
+        assertTrue(messages.redact(UUID.fromString(rootId), agentId, "2026-12-09T12:00:00Z").succeeded());
+        assertTrue(messages.retract(UUID.fromString(replyId), agentId, "2026-12-09T12:01:00Z").succeeded());
+
+        bind(root);
+
+        final var root1 = messages.get(UUID.fromString(rootId)).response().resource();
+        assertTrue(root1.deleted());
+        assertEquals("", root1.body());
+        assertEquals("redacted", root1.removal());
+        final var reply = messages.get(UUID.fromString(replyId)).response().resource();
+        assertEquals("", reply.body());
+        assertEquals("retracted", reply.removal());
+        assertEquals(rootId, reply.threadId());
+        assertEquals(2, messages.list(channelId, 50, null, null).response().size());
+        messages.list(channelId, 50, null, null).response()
+                .forEach((final var m) -> assertEquals("", m.resource().body()));
     }
 
     private void bind(final Path root) {

@@ -90,6 +90,51 @@ public interface AgentRegistryPort {
             String wakeHeaderName, String wakeChannelSlugs, Integer wakeCooldownSeconds);
 
     /**
+     * Replaces an agent's wake settings including the resolved extra channel ids. Other fields and
+     * {@code wakeSeq} are kept.
+     *
+     * @param agentId agent metadata id
+     * @param wakeUrl wake URL, or null to clear
+     * @param wakeKey wake secret, or null to clear
+     * @param wakeHeaderName header name, or null for the default
+     * @param wakeChannelSlugs the full extra slug list, resolved or not, or null
+     * @param wakeChannelIds extra channel ids, or null
+     * @param wakeCooldownSeconds per-agent cooldown override in seconds, or null to inherit board default
+     * @return updated agent, or failure when the agent does not exist
+     * @since 1.0.0
+     */
+    ExceptionalResponse<AetherPersisted<AgentDto>> updateWake(UUID agentId, String wakeUrl, String wakeKey,
+            String wakeHeaderName, String wakeChannelSlugs, String wakeChannelIds, Integer wakeCooldownSeconds);
+
+    /**
+     * Replaces an agent's wake delivery settings and keeps its extra wake channels as they are stored at the
+     * moment of the write, so a concurrent change to the channels is not lost. Other fields and
+     * {@code wakeSeq} are kept.
+     *
+     * @param agentId agent metadata id
+     * @param wakeUrl wake URL, or null to clear
+     * @param wakeKey wake secret, or null to clear
+     * @param wakeHeaderName header name, or null for the default
+     * @param wakeCooldownSeconds per-agent cooldown override in seconds, or null to inherit board default
+     * @return updated agent, or failure when the agent does not exist
+     * @since 1.0.0
+     */
+    ExceptionalResponse<AetherPersisted<AgentDto>> updateWakeDelivery(UUID agentId, String wakeUrl, String wakeKey,
+            String wakeHeaderName, Integer wakeCooldownSeconds);
+
+    /**
+     * Replaces only an agent's extra wake channels. Other fields are kept.
+     *
+     * @param agentId agent metadata id
+     * @param wakeChannelIds extra channel ids, or null
+     * @param wakeChannelSlugs the full extra slug list, resolved or not, or null
+     * @return updated agent, or failure when the agent does not exist
+     * @since 1.0.0
+     */
+    ExceptionalResponse<AetherPersisted<AgentDto>> updateWakeChannels(UUID agentId, String wakeChannelIds,
+            String wakeChannelSlugs);
+
+    /**
      * Atomically increments and persists an agent's monotonic wake sequence number, starting at 1.
      *
      * @param agentId agent metadata id

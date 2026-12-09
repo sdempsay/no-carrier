@@ -21,6 +21,7 @@ import java.util.logging.Logger;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
+import org.dempsay.agenthub.core.port.ChannelAccessPort;
 import org.dempsay.agenthub.core.port.WakeCredentials;
 import org.dempsay.agenthub.core.port.WakeSettingsPort;
 import org.dempsay.agenthub.core.port.WakeTrigger;
@@ -60,14 +61,20 @@ public final class WakePinger implements AutoCloseable {
     private final ConcurrentHashMap<String, PendingWake> pending = new ConcurrentHashMap<>();
 
     private volatile WakeSettingsPort settings;
+    private volatile ChannelAccessPort access;
 
     /**
-     * Supplies settings. Called once the service graph exists.
+     * Supplies settings and the access check. Called once the service graph exists.
+     *
+     * <p>A debounced wake can fire long after it was scheduled, so each channel in it is checked again
+     * against current access at delivery time.
      *
      * @param settings wake settings
+     * @param access current channel access
      */
-    public void attach(final WakeSettingsPort settings) {
+    public void attach(final WakeSettingsPort settings, final ChannelAccessPort access) {
         this.settings = settings;
+        this.access = access;
     }
 
     /**
@@ -158,16 +165,16 @@ public final class WakePinger implements AutoCloseable {
     }
 
     private void fire(final String agentId, final PendingWake expected) {
-        final WakeSnapshot[] taken = new WakeSnapshot[1];
+        final WakeSnapshot[] claimed = new WakeSnapshot[1];
         pending.computeIfPresent(agentId, (id, current) -> {
             if (current != expected) {
                 return current;
             }
-            taken[0] = current.snapshot();
+            claimed[0] = current.snapshot();
             return null;
         });
-        final var snapshot = taken[0];
-        if (Objects.isNull(snapshot)) {
+        final var taken = claimed[0];
+        if (Objects.isNull(taken)) {
             return;
         }
         final var current = settings;
@@ -181,6 +188,12 @@ public final class WakePinger implements AutoCloseable {
         final UUID id = parsed.response();
         final var credentials = current.credentials(id);
         if (credentials.isEmpty()) {
+            return;
+        }
+
+        final var snapshot = stillAccessible(id, taken);
+        if (taken.hasEvents() && !snapshot.hasEvents()) {
+            LOG.info("wake ping agent=" + agentId + " skipped: no channel is accessible any more");
             return;
         }
 
@@ -210,6 +223,19 @@ public final class WakePinger implements AutoCloseable {
         } else if (!result.notConfigured()) {
             LOG.warning("wake ping agent=" + agentId + seqSuffix + " error=" + result.error());
         }
+    }
+
+    private WakeSnapshot stillAccessible(final UUID agentId, final WakeSnapshot snapshot) {
+        final var check = access;
+        final var channels = new ArrayList<String>();
+        final var newest = new LinkedHashMap<String, String>();
+        for (final var slug : snapshot.channels()) {
+            if (Objects.nonNull(check) && check.canBeWoken(agentId, slug)) {
+                channels.add(slug);
+                newest.put(slug, snapshot.newestMessageIds().get(slug));
+            }
+        }
+        return new WakeSnapshot(List.copyOf(channels), newest, snapshot.trigger());
     }
 
     private WakePingResult sendPayload(final String agentId, final String body) {

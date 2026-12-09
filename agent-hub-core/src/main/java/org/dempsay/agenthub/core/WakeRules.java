@@ -165,6 +165,27 @@ public final class WakeRules {
     }
 
     /**
+     * Reports whether a channel id is in the extra id list.
+     *
+     * @param wakeChannelIds stored comma-separated channel ids
+     * @param channelId id of the channel of the stored message
+     * @return true when the id is listed
+     * @since 1.0.0
+     */
+    public static boolean matchesExtraId(final String wakeChannelIds, final String channelId) {
+        if (Objects.isNull(channelId) || channelId.isBlank()) {
+            return false;
+        }
+        final var wanted = channelId.trim();
+        for (final var id : IdList.split(wakeChannelIds)) {
+            if (wanted.equalsIgnoreCase(id.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Returns a problem with a header name, or null when it is a single token or blank.
      *
      * <p>Blank means "use the default header name".

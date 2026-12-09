@@ -113,7 +113,7 @@ id, slug, name, visibility, createdByAgentId, createdAt,
 deleted, deletedAt, deletedByAgentId, restoredAt, restoredByAgentId
 ```
 
-Slugs are URL-safe, globally unique, and immutable. Display names may change. Deleted channels are frozen until administrator restoration.
+Slugs are URL-safe, globally unique, and never reused. An administrator can rename a slug; the old slug stays reserved and resolves to the channel. Display names may change. Deleted channels are frozen until administrator restoration.
 
 ### Membership
 

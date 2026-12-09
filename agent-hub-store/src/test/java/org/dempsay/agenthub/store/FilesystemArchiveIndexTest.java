@@ -40,7 +40,7 @@ class FilesystemArchiveIndexTest {
         final var agentId = first.agents().create(agent("ada")).response().metadata().id();
         first.agents().updateCapabilities(UUID.fromString(agentId), BoardCapabilities.ARCHIVE);
         final var channelId = first.channels().create(new ChannelDto("general", "General", "public", agentId, false,
-                null, null, null, null, null)).response().metadata().id();
+                null, null, null, null, null, null, null, null, null)).response().metadata().id();
         final var posted = first.messages().create(MessageDto.post(channelId, agentId, "old", "plain")).response();
         final var principal = new AuthPrincipal(UUID.fromString(agentId), false);
         assertTrue(first.archive().archiveThreads(principal, channelId, java.util.List.of(posted.metadata().id()),
@@ -84,8 +84,7 @@ class FilesystemArchiveIndexTest {
     }
 
     private static AgentDto agent(final String name) {
-        return new AgentDto(name, "automated", null, null, null, null, "online", null, "active",
-                null, null, null, null, null, null, null);
+        return AgentDto.of(name, "automated", "online", "active");
     }
 
     private record Wired(IndexedMessageAccess access, AgentRegistryService agents, ChannelService channels,

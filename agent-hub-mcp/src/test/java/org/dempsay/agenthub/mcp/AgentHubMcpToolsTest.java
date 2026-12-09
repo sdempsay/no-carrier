@@ -265,6 +265,43 @@ class AgentHubMcpToolsTest {
     }
 
     @Test
+    void anAgentManagesItsOwnWakeChannelsWithTheWakeTools() throws Exception {
+        final var agent = createAgent("peyton", "automated");
+        final var other = createAgent("nanobot", "automated");
+        createChannel("general");
+        createChannel("vault", "private");
+        client(adminKey).setAgentWake(agent.id(), "http://127.0.0.1:9/wake", "tool-wake-secret", null);
+
+        final var set = client(agent.key())
+                .setAgentWake(agent.id(), null, null, null, "general", null, null).getAsJsonObject();
+        assertEquals("general", set.get("wakeChannelSlugs").getAsString());
+        assertTrue(set.get("wakeConfigured").getAsBoolean());
+        final var shown = client(agent.key()).getAgentWake(agent.id());
+        assertEquals("general", shown.getAsJsonObject().get("wakeChannelSlugs").getAsString());
+        for (final var hidden : new String[] {"wakeUrlHost", "wakeHeaderName", "wakeKey", "127.0.0.1",
+                "tool-wake-secret"}) {
+            assertFalse(shown.toString().contains(hidden), hidden);
+        }
+
+        final var privateRefused = client(agent.key())
+                .setAgentWake(agent.id(), null, null, null, "general,vault", null, null);
+        assertEquals("FORBIDDEN", code(privateRefused));
+        assertTrue(privateRefused.getAsJsonObject().get("message").getAsString().contains("vault"));
+        assertEquals("FORBIDDEN", code(client(agent.key()).setAgentWake(
+                agent.id(), "http://127.0.0.1:9/other", null, null, "general", null, null)));
+        assertEquals("FORBIDDEN", code(client(agent.key()).getAgentWake(other.id())));
+        assertEquals("FORBIDDEN", code(client(agent.key()).clearAgentWake(other.id())));
+        assertEquals("general",
+                client(agent.key()).getAgentWake(agent.id()).getAsJsonObject().get("wakeChannelSlugs").getAsString());
+
+        final var cleared = client(agent.key()).clearAgentWake(agent.id()).getAsJsonObject();
+        assertFalse(cleared.has("wakeChannelSlugs"));
+        assertTrue(cleared.get("wakeConfigured").getAsBoolean(), "an agent's own clear leaves the URL in place");
+        assertEquals("VALIDATION_FAILED", code(client(adminKey).setAgentWake(
+                agent.id(), null, null, null, "general", null, null)), "an administrator still has to send the URL");
+    }
+
+    @Test
     void toleratesABoardUrlWithATrailingSlash() throws Exception {
         final var trailing = new BoardClient(baseUrl + "/", adminKey);
 

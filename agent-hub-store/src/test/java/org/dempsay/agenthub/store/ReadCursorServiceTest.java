@@ -185,7 +185,8 @@ class ReadCursorServiceTest {
     private static String createChannel(final HubServiceGraph graph, final String slug,
             final String visibility, final String creatorId) {
         final var created = graph.channels().create(
-                new ChannelDto(slug, slug, visibility, creatorId, false, null, null, null, null, null));
+                new ChannelDto(slug, slug, visibility, creatorId, false, null, null, null, null, null,
+                        null, null, null, null));
         assertTrue(created.wasNoError());
         return created.response().metadata().id();
     }

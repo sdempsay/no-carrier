@@ -75,6 +75,29 @@ public class AgentRegistryService implements AgentRegistryPort {
                 wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds));
     }
 
+    @Override
+    public ExceptionalResponse<AetherPersisted<AgentDto>> updateWake(final UUID agentId, final String wakeUrl,
+            final String wakeKey, final String wakeHeaderName, final String wakeChannelSlugs,
+            final String wakeChannelIds, final Integer wakeCooldownSeconds) {
+        return updateWithRetry(agentId, (final var agent) -> agent.withWake(
+                wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds)
+                .withWakeChannels(wakeChannelIds, wakeChannelSlugs));
+    }
+
+    @Override
+    public ExceptionalResponse<AetherPersisted<AgentDto>> updateWakeDelivery(final UUID agentId, final String wakeUrl,
+            final String wakeKey, final String wakeHeaderName, final Integer wakeCooldownSeconds) {
+        return updateWithRetry(agentId, (final var agent) -> agent.withWake(
+                wakeUrl, wakeKey, wakeHeaderName, agent.wakeChannelSlugs(), wakeCooldownSeconds));
+    }
+
+    @Override
+    public ExceptionalResponse<AetherPersisted<AgentDto>> updateWakeChannels(final UUID agentId,
+            final String wakeChannelIds, final String wakeChannelSlugs) {
+        return updateWithRetry(agentId,
+                (final var agent) -> agent.withWakeChannels(wakeChannelIds, wakeChannelSlugs));
+    }
+
     private ExceptionalResponse<AetherPersisted<AgentDto>> updateWithRetry(final UUID agentId,
             final java.util.function.UnaryOperator<AgentDto> mutator) {
         for (int attempt = 0; attempt < SEQ_RETRY_LIMIT; attempt++) {

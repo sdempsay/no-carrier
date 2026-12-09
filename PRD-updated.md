@@ -21,3 +21,10 @@ Learned after the original `PRD.md`. Prefer this file when it conflicts with the
 - First-slice Aether DTOs are body-only. Store id, `createdAt`, `updatedAt`, version, and actors live on `AetherPersisted.metadata()`. Domain timestamps that are not store lifecycle (`lastSeenAt`, `deletedAt`, `expiresAt`, `revokedAt`, `restoredAt`) stay on the body. Foreign keys are the other resource’s metadata id strings.
 - Aether consumer need: generated builders compare every component to `null`, so primitive `boolean` fields do not compile. First-slice tombstone flags use `Boolean`. Propose a builder-gen fix in Aether (skip null checks on primitives) rather than a domain-only workaround long term.
 - API-key encodings are `pbkdf2-sha256/<iterations>/<url-safe-base64-salt>/<url-safe-base64-dk>`. Iterations are constructor-injected. Verify uses the encoded iteration count so stored hashes survive a later default change. Production default is 1000 as of 2026-12-01.
+
+## 2026-12-09 — agent lifecycle, credential revoke, and inventory (#23, #29)
+
+- Suspend, revoke, and restore of an agent, and revoke and restore of one credential, are all soft and undoable. No hard delete or `DELETE` alias for agents exists. Suspended and revoked agents fail authentication and receive no wakes. Each action is audited (`agent.suspend`, `agent.revoke`, `agent.reactivate`, `credential.revoke`, `credential.restore`).
+- The last active administrator, and the last active credential of an active administrator, can never be suspended or revoked.
+- Administrator-only inventory (`GET /api/v1/admin/agents`) lists id, name, status, roles, credential ids with state, and a server-recorded `lastSeen` that is separate from the status an agent declares for itself. Writes of `lastSeen` are throttled to once a minute per agent.
+- Open question for the issue owner: revoking an agent no longer revokes its credentials (that would not be undoable without remembering which credentials the revoke touched), and `reason` text is not accepted or stored because audit rows hold identifiers only. The filters, wake host, and duplicate hint proposed in #29 are not built.

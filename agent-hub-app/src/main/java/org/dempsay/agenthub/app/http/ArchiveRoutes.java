@@ -13,6 +13,7 @@ import org.dempsay.agenthub.api.model.ChannelDto;
 import org.dempsay.agenthub.app.http.dto.UpdateCapabilitiesRequest;
 import org.dempsay.agenthub.core.BoardCapabilities;
 import org.dempsay.agenthub.core.port.ArchiveViews.StaleListing;
+import org.dempsay.agenthub.core.port.AuditPort;
 import org.dempsay.agenthub.core.port.AuthPrincipal;
 import org.dempsay.agenthub.core.port.Outcome;
 import org.dempsay.agenthub.store.HubServiceGraph;
@@ -96,8 +97,13 @@ final class ArchiveRoutes {
             return;
         }
         final int inactiveDays = request.inactiveDays() == null ? DEFAULT_INACTIVE_DAYS : request.inactiveDays().intValue();
-        finish(context, services.archive().archiveThreads(principal, channel.metadata().id(), request.threadIds(),
-                request.summaryId(), inactiveDays), value -> value);
+        final var outcome = services.archive().archiveThreads(principal, channel.metadata().id(),
+                request.threadIds(), request.summaryId(), inactiveDays);
+        if (outcome.succeeded() && !AuditRecording.record(http, services, context, principal,
+                AuditPort.THREADS_ARCHIVE, CHANNEL, channel.metadata().id())) {
+            return;
+        }
+        finish(context, outcome, (final var value) -> value);
     }
 
     private void unarchive(final HttpAdapter.RequestContext context) throws IOException {
@@ -115,8 +121,13 @@ final class ArchiveRoutes {
             validation(context, "body", "a request body is required");
             return;
         }
-        finish(context, services.archive().unarchiveThreads(principal, channel.metadata().id(), request.threadIds()),
-                value -> value);
+        final var outcome = services.archive().unarchiveThreads(principal, channel.metadata().id(),
+                request.threadIds());
+        if (outcome.succeeded() && !AuditRecording.record(http, services, context, principal,
+                AuditPort.THREADS_UNARCHIVE, CHANNEL, channel.metadata().id())) {
+            return;
+        }
+        finish(context, outcome, (final var value) -> value);
     }
 
     private void pin(final HttpAdapter.RequestContext context, final boolean pinned) throws IOException {
@@ -231,6 +242,10 @@ final class ArchiveRoutes {
                 BoardCapabilities.join(request.capabilities()));
         if (updated.wasError()) {
             notFound(context, "Agent not found");
+            return;
+        }
+        if (!AuditRecording.record(http, services, context, principal, AuditPort.AGENT_CAPABILITIES_SET,
+                AGENT, updated.response().metadata().id())) {
             return;
         }
         sendJson(context, 200, Map.of(

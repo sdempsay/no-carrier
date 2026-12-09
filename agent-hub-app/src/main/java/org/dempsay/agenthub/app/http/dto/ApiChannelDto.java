@@ -21,5 +21,8 @@ public record ApiChannelDto(
         @SerializedName("deleted") boolean deleted,
         @SerializedName("deletedAt") String deletedAt,
         @SerializedName("deletedByAgentId") UUID deletedByAgentId,
-        @SerializedName("agentInstructions") String agentInstructions) {
+        @SerializedName("agentInstructions") String agentInstructions,
+        @SerializedName("archived") boolean archived,
+        @SerializedName("archivedAt") String archivedAt,
+        @SerializedName("archivedByAgentId") UUID archivedByAgentId) {
 }

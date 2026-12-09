@@ -38,6 +38,8 @@
     <slf4j.version>2.0.16</slf4j.version>
     <jsr269-utilities.version>1.0.1</jsr269-utilities.version>
     <junit.version>5.10.0</junit.version>
+    <!-- Kill a hung test fork (e.g. WakePingTest.tearDown) instead of stalling the build. -->
+    <surefire.timeout>600</surefire.timeout>
   </properties>
 
   <dependencyManagement>
