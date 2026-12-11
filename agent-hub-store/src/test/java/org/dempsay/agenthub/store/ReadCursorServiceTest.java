@@ -1,18 +1,41 @@
 package org.dempsay.agenthub.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
+import org.dempsay.aether.store.memory.InMemoryAetherResourceStore;
 import org.dempsay.agenthub.api.model.ChannelDto;
 import org.dempsay.agenthub.api.model.MessageDto;
+import org.dempsay.agenthub.api.model.MessageDtoStore;
 import org.dempsay.agenthub.core.HubDefaults;
 import org.dempsay.agenthub.core.port.AuthPrincipal;
+import org.dempsay.agenthub.core.port.UnreadChannel;
+import org.dempsay.agenthub.core.service.AuthorizationService;
+import org.dempsay.agenthub.core.service.ChannelMembershipService;
+import org.dempsay.agenthub.core.service.ChannelService;
+import org.dempsay.agenthub.core.service.IndexedMessageAccess;
+import org.dempsay.agenthub.core.service.MemoryMessageVisibilityIndex;
 import org.dempsay.agenthub.core.service.MessageCursor;
+import org.dempsay.agenthub.core.service.MessageService;
 import org.dempsay.agenthub.core.service.NoOpNotificationPort;
+import org.dempsay.agenthub.core.service.ReadCursorService;
+import org.dempsay.agenthub.store.memory.MemoryChannelDtoStore;
+import org.dempsay.agenthub.store.memory.MemoryChannelMembershipDtoStore;
+import org.dempsay.agenthub.store.memory.MemoryReadCursorDtoStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -180,6 +203,156 @@ class ReadCursorServiceTest {
 
         // RFC 3339 numeric offset (+00:00) is accepted.
         assertTrue(graph.readCursors().unread(alice, "2020-01-01T00:00:00+00:00", 50).wasNoError());
+    }
+
+    @Test
+    void unreadPagesPerChannelWithExactRemainingAndStableContinuation() {
+        final var graph = HubServiceFactory.create(false, null, HubDefaults.DEFAULT_PBKDF2_ITERATIONS,
+                new NoOpNotificationPort());
+        final var admin = new AuthPrincipal(UUID.randomUUID(), true);
+        final var reader = new AuthPrincipal(UUID.randomUUID(), false);
+        final var channelId = createChannel(graph, "general", "public", admin.agentId().toString());
+
+        final var m1 = post(graph, channelId, admin.agentId().toString(), "m1");
+        final var m2 = post(graph, channelId, admin.agentId().toString(), "m2");
+        final var m3 = post(graph, channelId, admin.agentId().toString(), "m3");
+        final var m4 = post(graph, channelId, admin.agentId().toString(), "m4");
+        final var m5 = post(graph, channelId, admin.agentId().toString(), "m5");
+
+        // Page 1 holds the oldest two unread [m2, m1] newest-first and reports exactly what
+        // remains beyond the page.
+        final var page1 = graph.readCursors().unread(reader, null, 2).response();
+        final var first = page1.channels().get(0);
+        assertEquals(List.of(m2, m1), ids(first));
+        assertTrue(first.hasMore());
+        assertEquals(3, first.remaining());
+        assertTrue(first.remainingExact());
+        assertNotNull(first.nextCursor());
+
+        // Page 2 resumes from the page-1 cursor: exactly the next two, one still remaining.
+        final var page2 = graph.readCursors().unread(reader, first.nextCursor(), 2).response();
+        final var second = page2.channels().get(0);
+        assertEquals(List.of(m4, m3), ids(second));
+        assertTrue(second.hasMore());
+        assertEquals(1, second.remaining());
+        assertTrue(second.remainingExact());
+        assertNotNull(second.nextCursor());
+
+        // Page 3 exhausts the channel: no next cursor and nothing remaining.
+        final var page3 = graph.readCursors().unread(reader, second.nextCursor(), 2).response();
+        final var third = page3.channels().get(0);
+        assertEquals(List.of(m5), ids(third));
+        assertFalse(third.hasMore());
+        assertEquals(0, third.remaining());
+        assertNull(third.nextCursor());
+
+        // The pages cover every unread message exactly once: no skips, no duplicates.
+        final var seen = new LinkedHashSet<String>();
+        for (final var page : List.of(page1, page2, page3)) {
+            for (final var id : ids(page.channels().get(0))) {
+                assertTrue(seen.add(id), "message repeated across pages: " + id);
+            }
+        }
+        assertEquals(Set.of(m1, m2, m3, m4, m5), seen);
+    }
+
+    @Test
+    void unreadContinuationIsStableWhenMessagesArriveBetweenPages() {
+        final var graph = HubServiceFactory.create(false, null, HubDefaults.DEFAULT_PBKDF2_ITERATIONS,
+                new NoOpNotificationPort());
+        final var admin = new AuthPrincipal(UUID.randomUUID(), true);
+        final var reader = new AuthPrincipal(UUID.randomUUID(), false);
+        final var channelId = createChannel(graph, "general", "public", admin.agentId().toString());
+
+        final var m1 = post(graph, channelId, admin.agentId().toString(), "m1");
+        final var m2 = post(graph, channelId, admin.agentId().toString(), "m2");
+        final var m3 = post(graph, channelId, admin.agentId().toString(), "m3");
+
+        // The consumer establishes a partial page 1 before any further arrivals.
+        final var page1 = graph.readCursors().unread(reader, null, 2).response().channels().get(0);
+        assertEquals(List.of(m2, m1), ids(page1));
+        assertTrue(page1.hasMore());
+        assertNotNull(page1.nextCursor());
+
+        // Concurrent arrivals land after page 1 was already handed to the consumer.
+        final var m4 = post(graph, channelId, admin.agentId().toString(), "m4");
+        final var m5 = post(graph, channelId, admin.agentId().toString(), "m5");
+
+        // The continuation returns the newer arrivals plus the unread tail of the first sweep:
+        // the established slice is neither skipped nor repeated, and the channel still ends
+        // with an exact, exhausted tail.
+        final var page2 = graph.readCursors().unread(reader, page1.nextCursor(), 2).response().channels().get(0);
+        assertEquals(List.of(m4, m3), ids(page2));
+        assertEquals(1, page2.remaining());
+
+        final var page3 = graph.readCursors().unread(reader, page2.nextCursor(), 2).response().channels().get(0);
+        assertEquals(List.of(m5), ids(page3));
+        assertFalse(page3.hasMore());
+        assertEquals(0, page3.remaining());
+        assertNull(page3.nextCursor());
+    }
+
+    @Test
+    void unreadPagingIsTieStableWhenMessagesShareAClockTick() {
+        // A fixed clock forces every message onto one identical createdAt, the condition a
+        // timestamp-only cursor gets wrong; the (createdAt, id) cursor tie-breaks by id.
+        final var sharedInstant = Instant.parse("2026-01-01T00:00:00Z");
+        final var messageStore = new FixedClockMessageStore(sharedInstant);
+        final var access = new IndexedMessageAccess(messageStore, new MemoryMessageVisibilityIndex());
+        final var messages = new MessageService(access, new NoOpNotificationPort());
+        final var channels = new ChannelService(new MemoryChannelDtoStore());
+        final var readCursors = new ReadCursorService(new MemoryReadCursorDtoStore(), access, channels,
+                new AuthorizationService(new ChannelMembershipService(new MemoryChannelMembershipDtoStore())));
+        final var reader = new AuthPrincipal(UUID.randomUUID(), true);
+
+        final var created = channels.create(new ChannelDto("general", "general", "public", "agent-1",
+                false, null, null, null, null, null, null, null, null, null));
+        assertTrue(created.wasNoError());
+        final var channelId = created.response().metadata().id();
+
+        final var authorId = UUID.randomUUID().toString();
+        final var sortedIds = new ArrayList<String>();
+        for (int i = 0; i < 4; i++) {
+            final var message = messages.create(MessageDto.post(channelId, authorId, "tie " + i, "plain"));
+            assertTrue(message.wasNoError());
+            sortedIds.add(message.response().metadata().id());
+        }
+        Collections.sort(sortedIds);
+
+        // Every message really does share one timestamp.
+        final var all = messages.list(channelId, 100, null, null).response();
+        assertEquals(4, all.size());
+        all.forEach(message -> assertEquals(sharedInstant, message.metadata().createdAt()));
+
+        // Ties break by id: page 1 is the two lowest ids newest-first, page 2 the two highest.
+        final var page1 = readCursors.unread(reader, null, 2).response().channels().get(0);
+        assertEquals(List.of(sortedIds.get(1), sortedIds.get(0)), ids(page1));
+        assertTrue(page1.hasMore());
+        assertEquals(2, page1.remaining());
+        assertTrue(page1.remainingExact());
+        assertNotNull(page1.nextCursor());
+
+        final var page2 = readCursors.unread(reader, page1.nextCursor(), 2).response().channels().get(0);
+        assertEquals(List.of(sortedIds.get(3), sortedIds.get(2)), ids(page2));
+        assertFalse(page2.hasMore());
+        assertEquals(0, page2.remaining());
+        assertNull(page2.nextCursor());
+    }
+
+    /**
+     * Message store whose clock never advances, forcing every write onto one identical
+     * {@code createdAt}. Mirrors the generated memory provider but with an injected clock.
+     */
+    private static final class FixedClockMessageStore extends InMemoryAetherResourceStore<MessageDto>
+            implements MessageDtoStore {
+
+        FixedClockMessageStore(final Instant instant) {
+            super(Clock.fixed(instant, ZoneOffset.UTC), () -> "v1");
+        }
+    }
+
+    private static List<String> ids(final UnreadChannel channel) {
+        return channel.messages().stream().map(message -> message.metadata().id()).toList();
     }
 
     private static String createChannel(final HubServiceGraph graph, final String slug,

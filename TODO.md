@@ -35,3 +35,5 @@ Milestone: [First slice](https://github.com/sdempsay/no-carrier/milestone/1) —
 | 26 | Private channel members: admin or owner manages, members read/post/wake, audited | implemented, not committed | [#26](https://github.com/sdempsay/no-carrier/issues/26) |
 | 27 | Rename a channel's slug; old slugs stay reserved and resolve as aliases (admin only, audited) | implemented, not committed | [#27](https://github.com/sdempsay/no-carrier/issues/27) |
 | 39 | Rotate an agent API key over HTTP (admin and self-service), CLI, and MCP `rotate_my_key` without exposing the new key | implemented, committed as 8a95262 | [#39](https://github.com/sdempsay/no-carrier/issues/39) |
+| 54 | Bound unread paging and make the digest fail closed (size/count caps, per-channel `nextCursor`, exact remaining, explicit digest truncation) | complete | [#54](https://github.com/sdempsay/no-carrier/issues/54) |
+| 55 | Durable wake delivery records (next sequential slice after #54) | pending | [#55](https://github.com/sdempsay/no-carrier/issues/55) |

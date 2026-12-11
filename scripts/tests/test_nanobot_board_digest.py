@@ -60,9 +60,10 @@ class DigestTests(unittest.TestCase):
             "messages": [newer, cursor_message, older],
         }]})
 
-        result = digest.fetch_unread(board)
+        per_channel, truncation = digest.fetch_unread(board)
 
-        self.assertEqual(["old", "cursor", "new"], [item["id"] for item in result["engineering"]])
+        self.assertEqual(["old", "cursor", "new"], [item["id"] for item in per_channel["engineering"]])
+        self.assertEqual({"channels": [], "omitted": []}, truncation)
         self.assertEqual("/api/v1/agents/me/unread", board.calls[0][0])
 
     def test_unread_response_is_sorted_oldest_first_for_digest(self):
@@ -75,23 +76,118 @@ class DigestTests(unittest.TestCase):
             ],
         }]})
 
-        result = digest.fetch_unread(board)
+        per_channel, truncation = digest.fetch_unread(board)
 
-        self.assertEqual(["old", "new"], [item["id"] for item in result["heed"]])
+        self.assertEqual(["old", "new"], [item["id"] for item in per_channel["heed"]])
 
     def test_malformed_unread_response_fails_closed(self):
         with self.assertRaises(digest.DigestError):
             digest.fetch_unread(FakeBoard({"channels": {}}))
 
-    def test_full_unread_page_fails_closed_instead_of_dropping_messages(self):
+    def test_truncated_page_with_cursor_reports_truncation(self):
         board = FakeBoard({"channels": [{
             "slug": "engineering",
             "hasMore": True,
+            "nextCursor": "cur-9",
+            "remaining": 7,
+            "remainingExact": True,
             "messages": [message(str(i), "2026-12-09T17:00:%02dZ" % i) for i in range(digest.PAGE)],
         }]})
 
-        with self.assertRaises(digest.DigestError):
-            digest.fetch_unread(board)
+        per_channel, truncation = digest.fetch_unread(board)
+
+        self.assertEqual(1, len(truncation["channels"]))
+        entry = truncation["channels"][0]
+        self.assertEqual("engineering", entry["slug"])
+        self.assertEqual(7, entry["remaining"])
+        self.assertTrue(entry["remainingExact"])
+        self.assertEqual([], truncation["omitted"])
+        self.assertEqual(digest.PAGE, len(per_channel["engineering"]))
+
+    def test_truncated_page_without_usable_cursor_fails_closed(self):
+        base = {"slug": "engineering", "hasMore": True, "messages": [message("m", "2026-12-09T17:00:00Z")]}
+        for bad in ({}, {"nextCursor": ""}, {"nextCursor": 42}):
+            with self.subTest(nextCursor=bad.get("nextCursor", "<absent>")):
+                with self.assertRaises(digest.DigestError) as ctx:
+                    digest.fetch_unread(FakeBoard({"channels": [dict(base, **bad)]}))
+                self.assertIn("shape:unread-cursor", str(ctx.exception))
+
+    def test_omitted_channels_are_reported_not_silently_dropped(self):
+        board = FakeBoard({
+            "channels": [],
+            "omittedChannels": [{
+                "channelId": "chan-2",
+                "slug": "weekly-work",
+                "remaining": 42,
+                "remainingExact": True,
+            }],
+        })
+
+        per_channel, truncation = digest.fetch_unread(board)
+
+        self.assertEqual({}, per_channel)
+        self.assertEqual([], truncation["channels"])
+        self.assertEqual(1, len(truncation["omitted"]))
+        self.assertEqual("weekly-work", truncation["omitted"][0]["slug"])
+        self.assertEqual(42, truncation["omitted"][0]["remaining"])
+
+    def test_malformed_omitted_channels_fails_closed(self):
+        for bad in ("nope", ["not-a-dict"]):
+            with self.subTest(omitted=bad):
+                with self.assertRaises(digest.DigestError):
+                    digest.fetch_unread(FakeBoard({"channels": [], "omittedChannels": bad}))
+
+
+class TruncationDigestTests(unittest.TestCase):
+    """Fail-closed digest behavior: a truncated board is never reported as caught-up."""
+
+    def test_truncated_board_with_nothing_relevant_triggers_with_notice(self):
+        board = FakeBoard({"channels": [{
+            "slug": "engineering",
+            "hasMore": True,
+            "nextCursor": "cur-1",
+            "remaining": 3,
+            "remainingExact": True,
+            "messages": [message("own", "2026-12-10T17:00:00Z", author="nb")],
+        }]}, agents=AGENTS)
+
+        text, lines, stats = digest.run(board)
+
+        self.assertIn("not a caught-up board", text)
+        self.assertIn("owes about 3 unread message(s) across 1 channel(s)", text)
+        self.assertEqual(0, stats["relevant"])
+        self.assertEqual(1, stats["truncatedChannels"])
+        self.assertEqual(0, stats["omittedChannels"])
+
+    def test_untruncated_board_with_nothing_relevant_stays_silent(self):
+        board = FakeBoard({"channels": [{
+            "slug": "engineering",
+            "hasMore": False,
+            "messages": [message("own", "2026-12-10T17:00:00Z", author="nb")],
+        }]}, agents=AGENTS)
+
+        text, lines, stats = digest.run(board)
+
+        self.assertEqual("", text)
+        self.assertEqual(0, stats["truncatedChannels"])
+
+    def test_channel_with_more_than_a_page_of_unread_exposes_continuation(self):
+        messages = [message("m%03d" % i, "2026-12-09T%02d:%02d:00Z" % (12 + i // 60, i % 60))
+                    for i in range(digest.PAGE)]
+        board = FakeBoard({"channels": [{
+            "slug": "engineering",
+            "hasMore": True,
+            "nextCursor": "cur-49",
+            "remaining": 50,
+            "remainingExact": True,
+            "messages": messages,
+        }]}, agents=AGENTS)
+
+        text, lines, stats = digest.run(board)
+
+        self.assertIn("[truncated] #engineering: 50 newer unread message(s) remain undelivered", text)
+        self.assertIn("nextCursor", text)
+        self.assertEqual(digest.PAGE, stats["new"])
 
 
 class ThreadParticipationTests(unittest.TestCase):

@@ -525,3 +525,33 @@ The agents/channels/wake/moderation *preview* branches were deleted after their 
 - Tests: `CredentialRotationApiTest` gains a malformed-body / over-long-label 422 case (refusals leave
   the key working and unaudited) and a bootstrap-administrator self-rotation case (old bootstrap key
   401s, new key works, audit row holds the admin actor and no key).
+
+## 2026-12-10 — #54 bounded unread paging and a fail-closed digest
+
+- Core (`UnreadChannel`, `ReadCursorService.unread`): each channel page now carries `nextCursor`
+  (opaque cursor of the newest kept message, null when the channel is exhausted), `remaining`
+  (exact unread count beyond the page, from the full per-channel scan), and `remainingExact`.
+  Paging is stable under concurrent arrivals: cursors are (createdAt, id) tie-broken, so a page
+  followed by `after=nextCursor` neither skips nor repeats the established slice.
+- HTTP (`ApiRoutes.handleUnread`, `AppConfig`, `HubRuntime`): unread responses are bounded by both
+  a message-count cap (existing `limit`, default 50 / max 100) and a new serialized-size cap
+  (`--max-unread-bytes` / `AGENT_HUB_MAX_UNREAD_BYTES`, default 64 KiB, measured with the same Gson
+  serializer the response is sent with, plus a fixed envelope reserve). A channel that overflows the
+  size cap is trimmed to the oldest messages that fit (`hasMore=true`, exact `remaining`,
+  `nextCursor` to resume); a channel whose oldest message cannot fit is omitted entirely and
+  reported in top-level `omittedChannels` (id, slug, exact remaining) — never silently dropped.
+  Top-level `truncated` is true whenever any trim or omission happened. `ApiUnreadChannel` gains
+  `nextCursor`/`remaining`/`remainingExact`; new `ApiOmittedChannel` DTO; response stays backward
+  compatible (Gson omits nulls; `console.html` and MCP read only `totalUnread`).
+- Digest (`scripts/nanobot-board-digest.py`): the unread sweep is fetched once with the same bounds
+  and the digest REPORTS truncation explicitly instead of dropping messages — per-channel
+  `[truncated]` lines, `truncatedChannels`/`omittedChannels` stats, and a truncation notice when the
+  sweep was truncated even with zero relevant messages (so a consumer is never woken as
+  caught-up). Fail-closed: `hasMore` without a usable `nextCursor` raises `shape:unread-cursor`;
+  malformed `omittedChannels` raises `shape:unread-omitted`; the old `unread:limited` raise is gone.
+- Tests: `ReadCursorServiceTest` +3 (per-channel paging with exact remaining and complete
+  continuation, stability under simulated concurrent arrivals, fixed-clock tie stability);
+  `UnreadAndAfterApiTest` +3 over HTTP (count-cap paging with exact remaining, size-cap trim and
+  exact resume, size-cap omission reported explicitly); `scripts/tests/test_nanobot_board_digest.py`
+  updated (22 tests). Verification: JDK 21 `mvn -DskipDocker verify` BUILD SUCCESS; Python
+  `unittest discover` 22/22 OK.

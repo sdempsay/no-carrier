@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.UUID;
 
 import com.google.gson.JsonArray;
@@ -36,6 +37,9 @@ import org.junit.jupiter.api.io.TempDir;
  */
 class UnreadAndAfterApiTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
+
+    /** Serialized-size cap small enough to force a trim, large enough for one short message. */
+    private static final int SMALL_UNREAD_CAP = 1500;
 
     private HubRuntime runtime;
     private HttpClient client;
@@ -203,6 +207,153 @@ class UnreadAndAfterApiTest {
                     adminKey = savedAdmin;
                 }).execute();
         assertTrue(second.wasNoError());
+    }
+
+    @Test
+    void unreadResponsePagesPerChannelWithCountCapAndExactRemaining() {
+        createChannel("general", "public");
+        final var alice = register("alice");
+
+        final var m1 = postMessage("general", "m1", adminKey);
+        final var m2 = postMessage("general", "m2", adminKey);
+        final var m3 = postMessage("general", "m3", adminKey);
+        final var m4 = postMessage("general", "m4", adminKey);
+        final var m5 = postMessage("general", "m5", adminKey);
+
+        // Count cap: page 1 is the oldest two unread, newest-first, with exact remaining work.
+        final var page1 = getJson("/api/v1/agents/me/unread?limit=2", alice.key());
+        assertFalse(page1.get("truncated").getAsBoolean());
+        assertEquals(2, page1.get("totalUnread").getAsInt());
+        assertEquals(0, page1.getAsJsonArray("omittedChannels").size());
+        final var first = page1.getAsJsonArray("channels").get(0).getAsJsonObject();
+        assertEquals(2, first.getAsJsonArray("messages").size());
+        assertEquals(m2.id(), first.getAsJsonArray("messages").get(0).getAsJsonObject().get("id").getAsString());
+        assertEquals(m1.id(), first.getAsJsonArray("messages").get(1).getAsJsonObject().get("id").getAsString());
+        assertTrue(first.get("hasMore").getAsBoolean());
+        assertEquals(3, first.get("remaining").getAsInt());
+        assertTrue(first.get("remainingExact").getAsBoolean());
+        assertNotNull(first.get("nextCursor"));
+        assertEquals(first.get("cursor").getAsString(), first.get("nextCursor").getAsString());
+
+        // The opaque nextCursor continues the channel: exactly the next two, one still owed.
+        final var page2 = getJson("/api/v1/agents/me/unread?limit=2&after="
+                + encode(first.get("nextCursor").getAsString()), alice.key());
+        final var second = page2.getAsJsonArray("channels").get(0).getAsJsonObject();
+        assertEquals(2, second.getAsJsonArray("messages").size());
+        assertEquals(m4.id(), second.getAsJsonArray("messages").get(0).getAsJsonObject().get("id").getAsString());
+        assertEquals(m3.id(), second.getAsJsonArray("messages").get(1).getAsJsonObject().get("id").getAsString());
+        assertTrue(second.get("hasMore").getAsBoolean());
+        assertEquals(1, second.get("remaining").getAsInt());
+        assertTrue(second.get("remainingExact").getAsBoolean());
+
+        // Exhaustion: one message left, no continuation cursor in the JSON at all.
+        final var page3 = getJson("/api/v1/agents/me/unread?limit=2&after="
+                + encode(second.get("nextCursor").getAsString()), alice.key());
+        final var third = page3.getAsJsonArray("channels").get(0).getAsJsonObject();
+        assertEquals(1, third.getAsJsonArray("messages").size());
+        assertEquals(m5.id(), third.getAsJsonArray("messages").get(0).getAsJsonObject().get("id").getAsString());
+        assertFalse(third.get("hasMore").getAsBoolean());
+        assertEquals(0, third.get("remaining").getAsInt());
+        assertFalse(third.has("nextCursor"));
+    }
+
+    @Test
+    void unreadSizeCapTrimsToTheOldestMessagesThatFitAndResumesExactly() {
+        final var cappedRuntime = startSizeCapped();
+        final var savedBase = base;
+        final var savedAdmin = adminKey;
+        try {
+            base = "http://127.0.0.1:" + cappedRuntime.port();
+            adminKey = cappedRuntime.bootstrapAdminKey();
+            createChannel("general", "public");
+            final var alice = register("alice");
+
+            final var ids = new ArrayList<String>();
+            for (int i = 1; i <= 8; i++) {
+                ids.add(postMessage("general", "m" + i, adminKey).id());
+            }
+
+            final var unread = getJson("/api/v1/agents/me/unread", alice.key());
+            assertTrue(unread.get("truncated").getAsBoolean());
+            assertEquals(0, unread.getAsJsonArray("omittedChannels").size());
+            assertEquals(1, unread.getAsJsonArray("channels").size());
+            final var channel = unread.getAsJsonArray("channels").get(0).getAsJsonObject();
+            final var messages = channel.getAsJsonArray("messages");
+            assertTrue(messages.size() < 8, "size cap must trim below the full page");
+            assertEquals(messages.size(), unread.get("totalUnread").getAsInt());
+            assertTrue(channel.get("hasMore").getAsBoolean());
+            assertEquals(8 - messages.size(), channel.get("remaining").getAsInt());
+            assertTrue(channel.get("remainingExact").getAsBoolean());
+            assertNotNull(channel.get("nextCursor"));
+
+            // Trimming keeps the oldest messages: the kept ids are exactly the first k posted,
+            // still in newest-first wire order.
+            final var kept = new ArrayList<String>();
+            for (final var element : messages) {
+                kept.add(element.getAsJsonObject().get("id").getAsString());
+            }
+            assertEquals(ids.subList(0, kept.size()).reversed(), kept);
+
+            // The continuation resumes exactly where the trim ended: the oldest message of the
+            // next page is the first dropped one, so nothing is skipped or duplicated.
+            final var next = getJson("/api/v1/agents/me/unread?after="
+                    + encode(channel.get("nextCursor").getAsString()), alice.key());
+            final var nextChannel = next.getAsJsonArray("channels").get(0).getAsJsonObject();
+            final var nextMessages = nextChannel.getAsJsonArray("messages");
+            assertEquals(ids.get(kept.size()),
+                    nextMessages.get(nextMessages.size() - 1).getAsJsonObject().get("id").getAsString());
+        } finally {
+            base = savedBase;
+            adminKey = savedAdmin;
+            cappedRuntime.close();
+        }
+    }
+
+    @Test
+    void unreadSizeCapOmitsChannelsThatCannotFitAndReportsThemExplicitly() {
+        final var cappedRuntime = startSizeCapped();
+        final var savedBase = base;
+        final var savedAdmin = adminKey;
+        try {
+            base = "http://127.0.0.1:" + cappedRuntime.port();
+            adminKey = cappedRuntime.bootstrapAdminKey();
+            createChannel("big", "public");
+            createChannel("small", "public");
+            final var alice = register("alice");
+
+            postMessage("big", "x".repeat(4000), adminKey);
+            postMessage("small", "tiny", adminKey);
+
+            final var unread = getJson("/api/v1/agents/me/unread", alice.key());
+            assertTrue(unread.get("truncated").getAsBoolean());
+
+            // The channel that fits is served whole; the one that cannot fit is reported,
+            // never silently dropped.
+            final var channels = unread.getAsJsonArray("channels");
+            assertEquals(1, channels.size());
+            final var small = channels.get(0).getAsJsonObject();
+            assertEquals("small", small.get("slug").getAsString());
+            assertFalse(small.get("hasMore").getAsBoolean());
+            assertEquals(0, small.get("remaining").getAsInt());
+
+            final var omitted = unread.getAsJsonArray("omittedChannels");
+            assertEquals(1, omitted.size());
+            assertEquals("big", omitted.get(0).getAsJsonObject().get("slug").getAsString());
+            assertEquals(1, omitted.get(0).getAsJsonObject().get("remaining").getAsInt());
+            assertTrue(omitted.get(0).getAsJsonObject().get("remainingExact").getAsBoolean());
+        } finally {
+            base = savedBase;
+            adminKey = savedAdmin;
+            cappedRuntime.close();
+        }
+    }
+
+    private HubRuntime startSizeCapped() {
+        final var started = ExceptionalSupplier.of(
+                () -> HubRuntime.start(AppConfig.inMemoryForTests(0).withMaxUnreadBytes(SMALL_UNREAD_CAP)))
+                .execute();
+        assertTrue(started.wasNoError());
+        return started.response();
     }
 
     private void createChannel(final String slug, final String visibility) {

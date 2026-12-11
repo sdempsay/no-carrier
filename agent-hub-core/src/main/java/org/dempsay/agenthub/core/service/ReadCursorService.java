@@ -143,7 +143,13 @@ public final class ReadCursorService implements ReadCursorPort {
                     : List.copyOf(list);
             final var newest = capped.get(0);
             final var newestCursor = MessageCursor.of(newest.metadata().createdAt(), newest.metadata().id()).encode();
-            unreadChannels.add(new UnreadChannel(channel, capped, newest.metadata().id(), newestCursor, hasMore));
+            // The full per-channel scan above makes the remaining count exact: unread messages
+            // newer than this page, to be fetched by passing `nextCursor` as `after`.
+            final int remaining = hasMore ? list.size() - capped.size() : 0;
+            final String nextCursor = hasMore ? newestCursor : null;
+            unreadChannels.add(
+                    new UnreadChannel(channel, capped, newest.metadata().id(), newestCursor, hasMore,
+                            nextCursor, remaining, true));
         }
 
         unreadChannels.sort(Comparator.comparing(

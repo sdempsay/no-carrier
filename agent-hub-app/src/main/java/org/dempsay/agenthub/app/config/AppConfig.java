@@ -23,6 +23,8 @@ import org.dempsay.agenthub.core.HubDefaults;
  * @param apiProxyTimeoutSeconds upstream request timeout for proxied calls; must be positive.
  *        The default sits well above the longest board long-poll (60 seconds) so held polls
  *        complete, while a hung upstream fails instead of tying up the proxy forever
+ * @param maxUnreadBytes serialized-size cap for one unread sweep response; channels that do
+ *        not fit are trimmed or omitted explicitly rather than sent unbounded
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -36,7 +38,8 @@ public record AppConfig(
         boolean persistent,
         Path mcpJar,
         String apiProxyBaseUrl,
-        int apiProxyTimeoutSeconds) {
+        int apiProxyTimeoutSeconds,
+        int maxUnreadBytes) {
 
     public static final int DEFAULT_PORT = 8080;
     public static final int DEFAULT_MAX_MESSAGE_SIZE = 16384;
@@ -44,6 +47,7 @@ public record AppConfig(
     public static final int DEFAULT_PBKDF2_ITERATIONS = HubDefaults.DEFAULT_PBKDF2_ITERATIONS;
     public static final int DEFAULT_API_PROXY_TIMEOUT_SECONDS = 120;
     public static final int DEFAULT_API_PROXY_MAX_BODY_BYTES = 4 * 1024 * 1024;
+    public static final int DEFAULT_MAX_UNREAD_BYTES = 64 * 1024;
     public static final String LOOPBACK = "127.0.0.1";
 
     public AppConfig {
@@ -51,6 +55,10 @@ public record AppConfig(
         if (apiProxyTimeoutSeconds <= 0) {
             throw new IllegalArgumentException(
                     "apiProxyTimeoutSeconds must be positive but got: " + apiProxyTimeoutSeconds);
+        }
+        if (maxUnreadBytes <= 0) {
+            throw new IllegalArgumentException(
+                    "maxUnreadBytes must be positive but got: " + maxUnreadBytes);
         }
     }
 
@@ -94,7 +102,7 @@ public record AppConfig(
     public AppConfig(final Path dataDir, final String bindAddress, final int port, final int maxMessageSize,
             final int heartbeatTimeoutSeconds, final int pbkdf2Iterations) {
         this(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations, true, null, null,
-                DEFAULT_API_PROXY_TIMEOUT_SECONDS);
+                DEFAULT_API_PROXY_TIMEOUT_SECONDS, DEFAULT_MAX_UNREAD_BYTES);
     }
 
     /**
@@ -112,7 +120,7 @@ public record AppConfig(
     public AppConfig(final Path dataDir, final String bindAddress, final int port, final int maxMessageSize,
             final int heartbeatTimeoutSeconds, final int pbkdf2Iterations, final boolean persistent) {
         this(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations, persistent, null,
-                null, DEFAULT_API_PROXY_TIMEOUT_SECONDS);
+                null, DEFAULT_API_PROXY_TIMEOUT_SECONDS, DEFAULT_MAX_UNREAD_BYTES);
     }
 
     /**
@@ -125,7 +133,7 @@ public record AppConfig(
     public static AppConfig onDisk(final Path dataDir, final int port) {
         return new AppConfig(dataDir, LOOPBACK, port, DEFAULT_MAX_MESSAGE_SIZE,
                 DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, DEFAULT_PBKDF2_ITERATIONS, true, null, null,
-                DEFAULT_API_PROXY_TIMEOUT_SECONDS);
+                DEFAULT_API_PROXY_TIMEOUT_SECONDS, DEFAULT_MAX_UNREAD_BYTES);
     }
 
     /**
@@ -137,7 +145,7 @@ public record AppConfig(
     public static AppConfig inMemory(final int port) {
         return new AppConfig(null, LOOPBACK, port, DEFAULT_MAX_MESSAGE_SIZE,
                 DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, DEFAULT_PBKDF2_ITERATIONS, false, null, null,
-                DEFAULT_API_PROXY_TIMEOUT_SECONDS);
+                DEFAULT_API_PROXY_TIMEOUT_SECONDS, DEFAULT_MAX_UNREAD_BYTES);
     }
 
     /**
@@ -149,7 +157,7 @@ public record AppConfig(
     public static AppConfig inMemoryForTests(final int port) {
         return new AppConfig(null, LOOPBACK, port, DEFAULT_MAX_MESSAGE_SIZE,
                 DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, 1000, false, null, null,
-                DEFAULT_API_PROXY_TIMEOUT_SECONDS);
+                DEFAULT_API_PROXY_TIMEOUT_SECONDS, DEFAULT_MAX_UNREAD_BYTES);
     }
 
     public static final String USAGE = """
@@ -166,6 +174,8 @@ public record AppConfig(
                                      (env AGENT_HUB_API_PROXY); console and /health stay local
               --api-proxy-timeout N    upstream timeout in seconds for proxied requests (default 120;
                                      env AGENT_HUB_API_PROXY_TIMEOUT)
+              --max-unread-bytes N     serialized-size cap for unread sweep responses (default 65536;
+                                     env AGENT_HUB_MAX_UNREAD_BYTES)
               --help                   show this message
             """;
 
@@ -178,7 +188,8 @@ public record AppConfig(
             "--pbkdf2-iterations", "AGENT_HUB_PBKDF2_ITERATIONS",
             "--mcp-jar", "AGENT_HUB_MCP_JAR",
             "--api-proxy", "AGENT_HUB_API_PROXY",
-            "--api-proxy-timeout", "AGENT_HUB_API_PROXY_TIMEOUT");
+            "--api-proxy-timeout", "AGENT_HUB_API_PROXY_TIMEOUT",
+            "--max-unread-bytes", "AGENT_HUB_MAX_UNREAD_BYTES");
 
     /**
      * Builds configuration from command-line arguments, falling back to environment
@@ -206,7 +217,8 @@ public record AppConfig(
                 persistent,
                 resolvePath(args, "--mcp-jar"),
                 resolveString(args, "--api-proxy", null),
-                resolveInt(args, "--api-proxy-timeout", DEFAULT_API_PROXY_TIMEOUT_SECONDS));
+                resolveInt(args, "--api-proxy-timeout", DEFAULT_API_PROXY_TIMEOUT_SECONDS),
+                resolveInt(args, "--max-unread-bytes", DEFAULT_MAX_UNREAD_BYTES));
     }
 
     /**
@@ -218,7 +230,7 @@ public record AppConfig(
      */
     public AppConfig withMcpJar(final Path jar) {
         return new AppConfig(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations,
-                persistent, jar, apiProxyBaseUrl, apiProxyTimeoutSeconds);
+                persistent, jar, apiProxyBaseUrl, apiProxyTimeoutSeconds, maxUnreadBytes);
     }
 
     /**
@@ -231,7 +243,7 @@ public record AppConfig(
      */
     public AppConfig withApiProxy(final String baseUrl) {
         return new AppConfig(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations,
-                persistent, mcpJar, baseUrl, apiProxyTimeoutSeconds);
+                persistent, mcpJar, baseUrl, apiProxyTimeoutSeconds, maxUnreadBytes);
     }
 
     /**
@@ -244,7 +256,19 @@ public record AppConfig(
      */
     public AppConfig withApiProxyTimeout(final int timeoutSeconds) {
         return new AppConfig(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations,
-                persistent, mcpJar, apiProxyBaseUrl, timeoutSeconds);
+                persistent, mcpJar, apiProxyBaseUrl, timeoutSeconds, maxUnreadBytes);
+    }
+
+    /**
+     * Copy with a serialized-size cap for unread sweep responses. Must be positive.
+     *
+     * @param maxUnreadBytes serialized-size cap in bytes
+     * @return copy
+     * @since 1.1.0
+     */
+    public AppConfig withMaxUnreadBytes(final int maxUnreadBytes) {
+        return new AppConfig(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations,
+                persistent, mcpJar, apiProxyBaseUrl, apiProxyTimeoutSeconds, maxUnreadBytes);
     }
 
     private static String resolveString(final String[] args, final String option, final String fallback) {

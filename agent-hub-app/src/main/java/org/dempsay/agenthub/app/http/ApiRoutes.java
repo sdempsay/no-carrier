@@ -1,5 +1,7 @@
 package org.dempsay.agenthub.app.http;
 
+import static org.dempsay.agenthub.app.config.AppConfig.DEFAULT_MAX_UNREAD_BYTES;
+
 import com.google.gson.JsonParseException;
 
 import java.io.IOException;
@@ -32,6 +34,7 @@ import org.dempsay.agenthub.app.http.dto.ApiAgentDto;
 import org.dempsay.agenthub.app.http.dto.ApiChannelDto;
 import org.dempsay.agenthub.app.http.dto.ApiMarkedCursor;
 import org.dempsay.agenthub.app.http.dto.ApiMessageDto;
+import org.dempsay.agenthub.app.http.dto.ApiOmittedChannel;
 import org.dempsay.agenthub.app.http.dto.ApiUnreadChannel;
 import org.dempsay.agenthub.app.http.dto.ApiUnreadResponse;
 import org.dempsay.agenthub.app.http.dto.CreateAgentRequest;
@@ -48,6 +51,7 @@ import org.dempsay.agenthub.core.port.AuditPort;
 import org.dempsay.agenthub.core.port.AuthPrincipal;
 import org.dempsay.agenthub.core.port.MarkedCursor;
 import org.dempsay.agenthub.core.port.UnreadChannel;
+import org.dempsay.agenthub.core.port.UnreadSummary;
 import org.dempsay.agenthub.core.port.WakeSettingsUpdate;
 import org.dempsay.agenthub.core.port.WakeSettingsView;
 import org.dempsay.agenthub.core.service.AfterBound;
@@ -96,6 +100,16 @@ public final class ApiRoutes {
 
     private final Path mcpJar;
     private final String apiProxyBaseUrl;
+    private final int maxUnreadBytes;
+
+    /**
+     * Fixed byte reserve for the unread response envelope: JSON skeleton, the overall cursor
+     * string, and slack. Per-channel and per-omitted-channel bodies are measured exactly with
+     * the same serializer the response is sent with, so only the envelope is estimated.
+     *
+     * @since 1.1.0
+     */
+    private static final int UNREAD_ENVELOPE_RESERVE_BYTES = 512;
 
     public ApiRoutes(final HttpAdapter http, final HubServiceGraph services, final int maxMessageSize,
             final ChannelWakeups wakeups, final WakePinger wakePinger) {
@@ -130,6 +144,26 @@ public final class ApiRoutes {
     public ApiRoutes(final HttpAdapter http, final HubServiceGraph services, final int maxMessageSize,
             final ChannelWakeups wakeups, final WakePinger wakePinger, final Path mcpJar,
             final String apiProxyBaseUrl) {
+        this(http, services, maxMessageSize, wakeups, wakePinger, mcpJar, apiProxyBaseUrl,
+                DEFAULT_MAX_UNREAD_BYTES);
+    }
+
+    /**
+     * @param http adapter
+     * @param services graph
+     * @param maxMessageSize message size cap
+     * @param wakeups long-poll wakeups
+     * @param wakePinger outbound pinger
+     * @param mcpJar optional MCP exec jar published at {@code /agent-hub-mcp.jar}
+     * @param apiProxyBaseUrl when set, {@code /api/*} is proxied to this base by the adapter and
+     *        the local API routes are not registered; console and {@code /health} stay local
+     * @param maxUnreadBytes serialized-size cap for one unread sweep response
+     * @since 1.1.0
+     */
+    @SuppressWarnings("checkstyle:ParameterNumber")
+    public ApiRoutes(final HttpAdapter http, final HubServiceGraph services, final int maxMessageSize,
+            final ChannelWakeups wakeups, final WakePinger wakePinger, final Path mcpJar,
+            final String apiProxyBaseUrl, final int maxUnreadBytes) {
         this.http = http;
         this.services = services;
         this.maxMessageSize = maxMessageSize;
@@ -137,6 +171,7 @@ public final class ApiRoutes {
         this.wakePinger = wakePinger;
         this.mcpJar = mcpJar;
         this.apiProxyBaseUrl = apiProxyBaseUrl;
+        this.maxUnreadBytes = maxUnreadBytes;
     }
 
     public void register() {
@@ -350,6 +385,13 @@ public final class ApiRoutes {
     /**
      * Returns unread messages across all channels accessible to the calling agent in one call.
      * Uses stored per-channel read cursors unless {@code after} is supplied; never auto-advances cursors.
+     *
+     * <p>The response is bounded twice: by the per-channel message-count cap ({@code limit}) and by
+     * the serialized-size cap ({@code maxUnreadBytes}). Channels are filled in response order while
+     * they fit; a channel that does not fit whole is trimmed to the oldest messages that do, and a
+     * channel that cannot fit even one message is omitted and reported in {@code omittedChannels}.
+     * Nothing is silently dropped: {@code truncated} tells consumers a size trim happened and the
+     * per-channel {@code nextCursor}/{@code remaining} describe the continuation exactly.
      */
     private void handleUnread(final HttpAdapter.RequestContext context) throws IOException {
         final var principal = authenticate(context);
@@ -380,10 +422,111 @@ public final class ApiRoutes {
             return;
         }
         final var summary = result.response();
-        final var channelDtos = summary.channels().stream()
-                .map(ApiRoutes::toApiUnreadChannel)
-                .toList();
-        sendJson(context, 200, new ApiUnreadResponse(channelDtos, summary.totalUnread(), summary.newestCursor()));
+        final var bounded = boundUnreadToSize(summary);
+        int totalUnread = 0;
+        for (final var channel : bounded.channels()) {
+            totalUnread += channel.messages().size();
+        }
+        sendJson(context, 200, new ApiUnreadResponse(bounded.channels(), totalUnread, summary.newestCursor(),
+                bounded.truncated(), bounded.omittedChannels()));
+    }
+
+    /**
+     * Fits the sweep channels under the serialized-size cap, measuring each channel body with the
+     * same serializer the response is sent with. Returns the channels that fit (trimmed where the
+     * cap forced a trim) and the channels omitted because not even their oldest message fit.
+     *
+     * @param summary unread sweep from the core service
+     * @return size-bounded channels, omissions, and whether a size trim happened
+     * @since 1.1.0
+     */
+    private BoundedUnread boundUnreadToSize(final UnreadSummary summary) {
+        final var channels = new ArrayList<ApiUnreadChannel>();
+        final var omitted = new ArrayList<ApiOmittedChannel>();
+        boolean trimmed = false;
+        int used = UNREAD_ENVELOPE_RESERVE_BYTES;
+        for (final var entry : summary.channels()) {
+            final var full = toApiUnreadChannel(entry);
+            final var size = serializedSize(full);
+            if (used + size <= maxUnreadBytes) {
+                channels.add(full);
+                used += size;
+                continue;
+            }
+            trimmed = true;
+            final var fitted = trimChannelToBudget(entry, maxUnreadBytes - used);
+            if (Objects.nonNull(fitted)) {
+                channels.add(fitted);
+                used += serializedSize(fitted);
+            } else {
+                // Not even the oldest message fits: report the omission explicitly so the
+                // consumer knows this channel still owes unread work.
+                final var omission = new ApiOmittedChannel(
+                        full.channelId(),
+                        full.slug(),
+                        entry.messages().size() + entry.remaining(),
+                        entry.remainingExact());
+                omitted.add(omission);
+                used += serializedSize(omission);
+            }
+        }
+        return new BoundedUnread(List.copyOf(channels), List.copyOf(omitted), trimmed);
+    }
+
+    /**
+     * Trims a channel's page to the oldest messages that fit the remaining serialized-size budget.
+     * Wire order is newest first, so trimming drops from the newest end and keeps the oldest
+     * suffix. The trimmed channel reports {@code hasMore} with {@code nextCursor} pointing at the
+     * newest kept message, so the next page resumes with {@code after=nextCursor} and never skips
+     * or duplicates the established slice.
+     *
+     * @param entry unread channel from the core sweep
+     * @param budget serialized bytes still available for this channel body
+     * @return the trimmed channel, or null when not even the oldest message fits
+     * @since 1.1.0
+     */
+    private ApiUnreadChannel trimChannelToBudget(final UnreadChannel entry, final int budget) {
+        final var messages = entry.messages();
+        for (int keep = messages.size() - 1; keep >= 1; keep--) {
+            final var kept = messages.subList(messages.size() - keep, messages.size());
+            final var candidate = withTrimmedMessages(entry, kept);
+            if (serializedSize(candidate) <= budget) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static ApiUnreadChannel withTrimmedMessages(final UnreadChannel entry,
+            final List<AetherPersisted<MessageDto>> kept) {
+        final var newest = kept.get(0);
+        final var trimmedCount = entry.messages().size() - kept.size();
+        final var newestCursor = MessageCursor.of(newest.metadata().createdAt(), newest.metadata().id()).encode();
+        return new ApiUnreadChannel(
+                UUID.fromString(entry.channel().metadata().id()),
+                entry.channel().resource().slug(),
+                entry.channel().resource().name(),
+                UUID.fromString(newest.metadata().id()),
+                newestCursor,
+                true,
+                kept.stream().map(ApiRoutes::toApiMessage).toList(),
+                newestCursor,
+                entry.remaining() + trimmedCount,
+                entry.remainingExact());
+    }
+
+    private int serializedSize(final Object body) {
+        return http.gson().toJson(body).getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    /**
+     * A size-bounded unread sweep: the channels that fit the serialized-size cap, the channels
+     * omitted because not even their oldest message fit, and whether any size trim happened.
+     *
+     * @since 1.1.0
+     */
+    private record BoundedUnread(List<ApiUnreadChannel> channels, List<ApiOmittedChannel> omittedChannels,
+            boolean truncated) {
     }
 
     /**
@@ -1470,7 +1613,10 @@ public final class ApiRoutes {
                 UUID.fromString(entry.newestMessageId()),
                 entry.newestCursor(),
                 entry.hasMore(),
-                entry.messages().stream().map(ApiRoutes::toApiMessage).toList());
+                entry.messages().stream().map(ApiRoutes::toApiMessage).toList(),
+                entry.nextCursor(),
+                entry.remaining(),
+                entry.remainingExact());
     }
 
     private static ApiMarkedCursor toApiMarkedCursor(final MarkedCursor cursor) {
