@@ -63,12 +63,14 @@ watermark, so a failed delivery loses nothing: the next wake re-lists the
 same unread messages until the agent marks them read. Digest runs are
 serialized (the core reads its policy from env set per entry, restored
 afterwards). Run under the host service manager (OpenRC on Alpine) as the
-account that can run the delivery commands; bind HOST to the LAN address
-and point each agent's proxy host at HOST:PORT (wakes POST to /).
+account that can run the delivery commands; HOST defaults to loopback,
+so bind HOST to the LAN address for LAN/proxy use and point each
+agent's proxy host at HOST:PORT (wakes POST to /).
 
 Endpoints: GET /health; POST /, routed by matching wake secret;
 anything else 404.
 """
+import hashlib
 import hmac
 import json
 import logging
@@ -611,33 +613,47 @@ def load_config(path=None):
     return entries
 
 
-_MTIME_UNSET = object()
+_FINGERPRINT_UNSET = object()
 
-def _config_mtime(path):
+def _config_fingerprint(path):
+    """Content hash of the config file, or None when it does not exist.
+    Reload keys on content, not mtime: an edit that leaves the same
+    mtime (coarse filesystem timestamps, a restored mtime, two writes
+    within one timestamp tick) must still be noticed. The file is
+    small, so hashing it per wake is cheap. A file that exists but
+    cannot be read is not a deleted file: raise SystemExit like
+    load_config, so the handler answers 500 instead of silently
+    routing nothing (tracked) or falling back to assigned entries
+    (untracked)."""
     try:
-        return os.stat(path).st_mtime_ns
-    except OSError:
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except FileNotFoundError:
         return None
+    except OSError:
+        raise SystemExit("receivers config is not readable: %s" % path)
 
 def current_entries(server):
     """Entries to route this wake by, reloaded from disk when the
-    config file changed since startup/last reload. Installer edits,
-    additions and removals therefore take effect on the running
+    config file's content changed since startup/last reload. Installer
+    edits, additions and removals therefore take effect on the running
     server with no restart and no installer/server handshake. A
     config file that exists but is invalid raises SystemExit from
     load_config (the handler answers 500 rather than routing by
     stale entries); a deleted config file routes nothing. Servers
-    without a tracked mtime (tests assigning .receivers directly)
-    fall back to their assigned entries while no file is stat-able."""
+    without a tracked fingerprint (tests assigning .receivers
+    directly) fall back to their assigned entries only while no file
+    exists; an unreadable file raises SystemExit from
+    _config_fingerprint before either fallback is reached."""
     path = _config_path()
-    mtime = _config_mtime(path)
-    tracked = getattr(server, "receivers_mtime", _MTIME_UNSET)
-    if mtime is None:
-        return {} if tracked is not _MTIME_UNSET else server.receivers
-    if tracked != mtime:
+    fingerprint = _config_fingerprint(path)
+    tracked = getattr(server, "receivers_fingerprint", _FINGERPRINT_UNSET)
+    if fingerprint is None:
+        return {} if tracked is not _FINGERPRINT_UNSET else server.receivers
+    if tracked != fingerprint:
         entries = load_config(path)
         server.receivers = entries
-        server.receivers_mtime = mtime
+        server.receivers_fingerprint = fingerprint
     return server.receivers
 
 
@@ -809,7 +825,7 @@ def main():
     if "--digest" in sys.argv[1:]:
         return digest_once(sys.argv[1:])
     entries = load_config()
-    host = os.environ.get("HOST", "0.0.0.0")
+    host = os.environ.get("HOST", "127.0.0.1")
     try:
         port = int(os.environ.get("PORT") or 28080)
     except ValueError:
@@ -817,7 +833,7 @@ def main():
     logging.info("receiver listening on %s:%d entries=%s", host, port, ",".join(sorted(entries)))
     server = ThreadingHTTPServer((host, port), Handler)
     server.receivers = entries
-    server.receivers_mtime = _config_mtime(_config_path())
+    server.receivers_fingerprint = _config_fingerprint(_config_path())
     server.serve_forever()
 
 

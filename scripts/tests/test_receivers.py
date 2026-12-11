@@ -363,19 +363,18 @@ class ReceiverGlueTests(EnvTestCase):
         server = types.SimpleNamespace(receivers={})
         entries = receiver.current_entries(server)
         self.assertEqual("s3cret", entries["muse"]["wake_secret"])
-        # Rotate the secret on disk (bumping mtime so the change is
-        # visible): the running server picks it up with no restart.
+        # Rotate the secret on disk, restoring the original mtime:
+        # reload keys on content, so the running server picks it up
+        # with no restart even when the edit leaves the same mtime.
+        st = os.stat(path)
         with open(path, "w", encoding="utf-8") as handle:
             json.dump({"receivers": {"muse": self.entry(wake_secret="rotated")}}, handle)
-        st = os.stat(path)
-        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
         entries = receiver.current_entries(server)
         self.assertEqual("rotated", entries["muse"]["wake_secret"])
         # An invalid edit fails loudly instead of routing by stale entries.
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("{not json")
-        st = os.stat(path)
-        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
         with self.assertRaises(SystemExit):
             receiver.current_entries(server)
         # A deleted config routes nothing.
@@ -388,10 +387,49 @@ class ReceiverGlueTests(EnvTestCase):
         server = types.SimpleNamespace(receivers={"muse": self.entry()})
         entries = receiver.current_entries(server)
         self.assertEqual("s3cret", entries["muse"]["wake_secret"])
+
+    def test_current_entries_unreadable_config_raises(self):
+        import types
+        # A directory at the config path is unreadable (even as root,
+        # unlike chmod 000) but is not a deleted file: a tracked
+        # server must not silently route nothing, and an untracked
+        # server (no receivers_fingerprint) must not fall back to its
+        # assigned entries. Both fail loudly like load_config, so the
+        # handler answers 500.
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["RECEIVER_CONFIG"] = tmp
+            tracked = types.SimpleNamespace(
+                receivers={"muse": self.entry()}, receivers_fingerprint="tracked")
+            with self.assertRaises(SystemExit) as raised:
+                receiver.current_entries(tracked)
+            self.assertIn("not readable", str(raised.exception))
+            untracked = types.SimpleNamespace(receivers={"muse": self.entry()})
+            with self.assertRaises(SystemExit):
+                receiver.current_entries(untracked)
+
     def test_main_refuses_to_start_without_config(self):
         os.environ["RECEIVER_CONFIG"] = "/nonexistent/receivers.json"
         with self.assertRaises(SystemExit):
             receiver.main()
+
+    def main_bind_address(self):
+        with mock.patch.object(receiver, "ThreadingHTTPServer") as server_cls, \
+                mock.patch.object(sys, "argv", ["receiver.py"]):
+            receiver.main()
+        server_cls.return_value.serve_forever.assert_called_once_with()
+        return server_cls.call_args.args[0]
+
+    def test_main_defaults_to_loopback_host(self):
+        os.environ["RECEIVER_CONFIG"] = self.write_config({"muse": self.entry()})
+        os.environ.pop("HOST", None)
+        os.environ.pop("PORT", None)
+        self.assertEqual(("127.0.0.1", 28080), self.main_bind_address())
+
+    def test_main_honors_host_env(self):
+        os.environ["RECEIVER_CONFIG"] = self.write_config({"muse": self.entry()})
+        os.environ["HOST"] = "192.0.2.1"
+        os.environ.pop("PORT", None)
+        self.assertEqual(("192.0.2.1", 28080), self.main_bind_address())
 
     def test_send_nudge_uses_entry_delivery_template_and_stdin(self):
         with tempfile.TemporaryDirectory() as tmp:
