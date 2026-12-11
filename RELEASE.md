@@ -23,6 +23,26 @@ Variables used below:
 
 - `NO_CARRIER_VERSION`: a Compose variable chosen for this document. It picks the image tag
   on the target host and is not an application setting.
+- `VERSION`: the bare release version, such as `1.0.2`; use the same value for Maven,
+  Git, GitHub Packages, Docker Hub, and the optional GitHub release.
+
+## 0. Before starting: Mac Studio and SSH prerequisites
+
+Run the release from the Mac Studio checkout. If GitHub access uses SSH, unlock the
+macOS login keychain before the first fetch, pull, or push:
+
+```bash
+security -v unlock-keychain ~/Library/Keychains/login.keychain-db
+```
+
+This may prompt for the macOS login-keychain password. Do not put that password in the
+repository, shell history, or automation configuration. The command may be unnecessary
+when the keychain is already unlocked.
+
+The release commands below assume the repository is at `/path/to/no-carrier` and that
+`origin` points to `https://github.com/sdempsay/no-carrier.git` (or the equivalent SSH
+remote). Keep unrelated untracked files out of release commits; `git commit -am` does
+not include them.
 
 ---
 
@@ -36,13 +56,65 @@ Releases are cut from a release branch:
 2. Renumber the Maven version to the release version (a "Renumber to 1.0.1" commit). Use the bare
    version for the git tag, with no `v` (`1.0.1`, not `v1.0.1`). The image tag and the GitHub
    release use the same bare version.
-3. Tag that commit, push the branch and the tag, and publish the jars to GitHub Packages.
+3. Publish the release jars to GitHub Packages, then tag that same commit and push the
+   release branch and tag.
 4. Check the tag contains what you expect before building an image from it:
    `git merge-base --is-ancestor <commit> <tag>`. An image built from a branch that is cut
    before a feature merged will not contain that feature.
 
 Build the image from a clean worktree at the tag (for example
 `git worktree add --detach ../nc-release-<version> <version>`), so master is not disturbed.
+
+For the normal in-place release workflow, the version-bump and publication sequence is:
+
+```bash
+# Start on the release branch, after pulling it up to date.
+git checkout 1.0-release
+git pull origin 1.0-release
+
+# Set the next bare release version, and replace PREVIOUS_VERSION in the commit message.
+VERSION=1.0.2
+PREVIOUS_VERSION=1.0.1
+mvn versions:set -DgenerateBackupPoms=false -DnewVersion="$VERSION"
+git diff --check
+git commit -am "Renumber $PREVIOUS_VERSION -> $VERSION"
+
+# Build and publish Maven artifacts before publishing the Git tag.
+mvn clean install | tee "/tmp/oc-${VERSION//./}-build.txt"
+mvn -DskipTests deploy | tee "/tmp/oc-${VERSION//./}-deploy.txt"
+
+git tag "$VERSION"
+git show -s --format='%H %D %s' "$VERSION"
+git push origin 1.0-release
+git push origin --tags
+git ls-remote --heads --tags origin 1.0-release "refs/tags/$VERSION"
+```
+
+Build and push the Docker image using the commands in step 2c, then verify it using
+step 3. If a complete Docker log is needed, capture both output streams explicitly:
+
+```bash
+docker buildx build --progress=plain \
+  --builder no-carrier-builder \
+  --platform linux/amd64,linux/arm64 \
+  -t sdempsay/no-carrier:"$VERSION" \
+  -t sdempsay/no-carrier:latest \
+  --push . > "/tmp/nc-${VERSION//./}-docker.txt" 2>&1
+```
+
+Do not use `| > file`: Docker build progress is normally written to stderr, and that
+pipeline form creates an empty file instead of capturing the build output. The `oc-`
+prefix used for the Maven logs in the example is historical; `nc-` is the clearer name.
+
+After the image push and verification, return the working checkout to master:
+
+```bash
+git checkout master
+git status --short --branch
+```
+
+The release branch should contain only the intentional version-bump commit plus its tag;
+unrelated untracked files must remain uncommitted.
 
 ## 1. Build the Java artifacts (Mac Studio)
 
