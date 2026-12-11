@@ -16,7 +16,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.EnumSet;
+import java.util.concurrent.atomic.AtomicReference;
 import org.dempsay.agenthub.app.HubRuntime;
 import org.dempsay.agenthub.app.config.AppConfig;
 import org.junit.jupiter.api.AfterEach;
@@ -299,6 +303,151 @@ class AgentHubMcpToolsTest {
         assertTrue(cleared.get("wakeConfigured").getAsBoolean(), "an agent's own clear leaves the URL in place");
         assertEquals("VALIDATION_FAILED", code(client(adminKey).setAgentWake(
                 agent.id(), null, null, null, "general", null, null)), "an administrator still has to send the URL");
+    }
+
+    @Test
+    void rotateMyKeyRewritesTheEnvFileKeepsItsPermissionsAndUsesTheNewKeyNextCall(@TempDir final Path keyDir)
+            throws Exception {
+        final var tester = createAgent("rotator", "automated");
+        final var envFile = keyDir.resolve("bob.env");
+        final var permissions = EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE,
+                PosixFilePermission.GROUP_READ);
+        Files.writeString(envFile, "NO_CARRIER_BASE=" + baseUrl + "\nNO_CARRIER_KEY=\"" + tester.key()
+                + "\"\nNO_CARRIER_AGENT_ID=" + tester.id() + "\n");
+        Files.setPosixFilePermissions(envFile, permissions);
+        final var connector = client(tester.key());
+
+        final var result = new SelfKeyRotation(connector, envFile).rotate();
+
+        assertTrue(result.get("rotated").getAsBoolean(), result::toString);
+        assertTrue(result.get("persisted").getAsBoolean(), result::toString);
+        assertNotBlank(result, "credentialId");
+        assertTrue(result.get("rotatedAt").getAsString().endsWith("Z"), result::toString);
+        assertFalse(result.has("apiKey"), "the tool result must never carry the key");
+        final var contents = Files.readString(envFile);
+        final var newKey = envValue(contents, "NO_CARRIER_KEY");
+        assertTrue(contents.contains("NO_CARRIER_KEY=\"" + newKey + "\""),
+                "a quoted value stays quoted: " + contents);
+        assertFalse(newKey.equals(tester.key()));
+        assertFalse(result.toString().contains(newKey), "the new key is nowhere in the result");
+        assertFalse(result.toString().contains(tester.key()), "the old key is nowhere in the result");
+        assertEquals(baseUrl, envValue(contents, "NO_CARRIER_BASE"), "other lines are kept");
+        assertEquals(tester.id(), envValue(contents, "NO_CARRIER_AGENT_ID"), "other lines are kept");
+        assertEquals(permissions, Files.getPosixFilePermissions(envFile), "permissions are preserved");
+
+        final var me = connector.whoAmI();
+        assertEquals(tester.id(), me.getAsJsonObject().get("id").getAsString(),
+                "the next call uses the new key with no restart");
+        assertEquals("UNAUTHORIZED", code(client(tester.key()).whoAmI()), "the old key is dead at once");
+        assertEquals("rotator", client(newKey).whoAmI().getAsJsonObject().get("name").getAsString());
+    }
+
+    @Test
+    void rotateMyKeyRefusesUpFrontWhenTheKeySourceCannotBeRewritten(@TempDir final Path keyDir) throws Exception {
+        final var tester = createAgent("careful", "automated");
+
+        final var noFile = new SelfKeyRotation(client(tester.key()), null).rotate();
+        assertFalse(noFile.get("rotated").getAsBoolean());
+        assertEquals("KEY_SOURCE_NOT_WRITABLE", noFile.get("code").getAsString());
+        assertTrue(noFile.get("message").getAsString().contains("NO_CARRIER_KEY_FILE"));
+        assertFalse(noFile.toString().contains(tester.key()));
+
+        final var readOnly = keyDir.resolve("readonly.env");
+        Files.writeString(readOnly, "NO_CARRIER_KEY=" + tester.key() + "\n");
+        Files.setPosixFilePermissions(readOnly,
+                EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.GROUP_READ));
+        final var readOnlyRefusal = new SelfKeyRotation(client(tester.key()), readOnly).rotate();
+        assertEquals("KEY_SOURCE_NOT_WRITABLE", readOnlyRefusal.get("code").getAsString());
+        assertEquals("NO_CARRIER_KEY=" + tester.key() + "\n", Files.readString(readOnly), "unchanged");
+
+        final var noKeyLine = keyDir.resolve("empty.env");
+        Files.writeString(noKeyLine, "NO_CARRIER_BASE=" + baseUrl + "\n");
+        final var noKeyRefusal = new SelfKeyRotation(client(tester.key()), noKeyLine).rotate();
+        assertEquals("KEY_SOURCE_NOT_WRITABLE", noKeyRefusal.get("code").getAsString());
+
+        final var otherAgent = createAgent("someone-else", "automated");
+        final var mismatched = keyDir.resolve("someone-else.env");
+        Files.writeString(mismatched, "NO_CARRIER_KEY=" + otherAgent.key() + "\n");
+        final var mismatchRefusal = new SelfKeyRotation(client(tester.key()), mismatched).rotate();
+        assertEquals("KEY_SOURCE_NOT_WRITABLE", mismatchRefusal.get("code").getAsString());
+        assertTrue(mismatchRefusal.get("message").getAsString().contains("not presenting"),
+                mismatchRefusal::toString);
+        assertEquals("NO_CARRIER_KEY=" + otherAgent.key() + "\n", Files.readString(mismatched),
+                "another agent's file is left alone");
+        assertEquals(otherAgent.id(), client(otherAgent.key()).whoAmI().getAsJsonObject().get("id").getAsString());
+
+        assertEquals(tester.id(), client(tester.key()).whoAmI().getAsJsonObject().get("id").getAsString(),
+                "nothing was rotated, so the current key still works");
+    }
+
+    @Test
+    void aWriteFailureAfterRotationKeepsTheNewKeyInMemoryAndHidesIt(@TempDir final Path keyDir) throws Exception {
+        final var tester = createAgent("unlucky", "automated");
+        final var envFile = keyDir.resolve("bob.env");
+        Files.writeString(envFile, "NO_CARRIER_KEY=" + tester.key() + "\n");
+        final var captured = new AtomicReference<String>();
+        final SelfKeyRotation.KeyFileRewriter failing = (final var file, final var replacement) -> {
+            captured.set(replacement);
+            throw new IOException("simulated write failure");
+        };
+        final var connector = client(tester.key());
+
+        final var result = new SelfKeyRotation(connector, envFile, failing).rotate();
+
+        assertTrue(result.get("rotated").getAsBoolean(), result::toString);
+        assertFalse(result.get("persisted").getAsBoolean(), result::toString);
+        assertEquals("KEY_FILE_WRITE_FAILED", result.get("code").getAsString());
+        assertTrue(result.get("message").getAsString().contains("administrator"),
+                "the result names the recovery path");
+        assertNotBlank(captured.get());
+        assertFalse(result.toString().contains(captured.get()), "the new key is not in the result");
+        assertFalse(result.toString().contains(tester.key()), "the old key is not in the result");
+        assertEquals(tester.id(), connector.whoAmI().getAsJsonObject().get("id").getAsString(),
+                "this process keeps using the new key in memory");
+        assertEquals("UNAUTHORIZED", code(client(tester.key()).whoAmI()));
+        assertEquals("NO_CARRIER_KEY=" + tester.key() + "\n", Files.readString(envFile),
+                "the failed rewrite left the file alone");
+    }
+
+    @Test
+    void discoversTheStandardAgentEnvOnlyWhenItHoldsThePresentedKey(@TempDir final Path home) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(System.getenv("NO_CARRIER_HOME") == null
+                || System.getenv("NO_CARRIER_HOME").isBlank());
+        org.junit.jupiter.api.Assumptions.assumeTrue(System.getenv("NO_CARRIER_KEY_FILE") == null
+                || System.getenv("NO_CARRIER_KEY_FILE").isBlank());
+        final var file = home.resolve(Path.of("no-carrier", "agent.env"));
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "NO_CARRIER_KEY=presented-key\n");
+        final var previous = System.getProperty("user.home");
+        System.setProperty("user.home", home.toString());
+        try {
+            assertEquals(file, AgentHubMcpServer.discoveredKeyFile("presented-key"));
+            assertNull(AgentHubMcpServer.discoveredKeyFile("another-key"),
+                    "a standard file holding a different key is not this connector's source");
+        } finally {
+            System.setProperty("user.home", previous);
+        }
+    }
+
+    private static void assertNotBlank(final JsonObject object, final String field) {
+        assertTrue(object.has(field) && !object.get(field).isJsonNull()
+                && !object.get(field).getAsString().isBlank(), () -> field + " in " + object);
+    }
+
+    private static void assertNotBlank(final String value) {
+        assertTrue(value != null && !value.isBlank());
+    }
+
+    private static String envValue(final String contents, final String name) {
+        for (final var line : contents.split("\\R")) {
+            if (line.startsWith(name + "=")) {
+                final var value = line.substring(name.length() + 1);
+                return value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")
+                        ? value.substring(1, value.length() - 1)
+                        : value;
+            }
+        }
+        return null;
     }
 
     @Test

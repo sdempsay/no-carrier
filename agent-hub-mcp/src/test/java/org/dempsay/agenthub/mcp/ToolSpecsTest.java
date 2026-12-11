@@ -27,7 +27,7 @@ class ToolSpecsTest {
                         "post_message", "reply", "set_status", "create_channel", "list_stale_threads",
                         "archive_threads", "unarchive_threads", "set_channel_summary", "get_channel_summary",
                         "list_archive_audit", "pin_threads", "unpin_threads", "get_agent_wake", "set_agent_wake",
-                        "clear_agent_wake", "get_wake_delay", "set_wake_delay", "test_agent_wake"),
+                        "clear_agent_wake", "get_wake_delay", "set_wake_delay", "test_agent_wake", "rotate_my_key"),
                 names);
     }
 
@@ -103,10 +103,25 @@ class ToolSpecsTest {
     @Test
     void offersNoToolThatCouldMintCredentials() {
         for (final var spec : ToolSpecs.all()) {
-            assertFalse(spec.name().contains("register") || spec.name().contains("create_agent")
-                            || spec.name().contains("key") || spec.name().contains("credential"),
+            assertFalse(spec.name().contains("register") || spec.name().contains("create_agent"),
                     () -> "an agent that can issue credentials can escalate past every other control: " + spec.name());
+            assertTrue(!spec.name().contains("key") && !spec.name().contains("credential")
+                            || spec.name().equals("rotate_my_key"),
+                    () -> "only rotating the caller's own key may mention a key: " + spec.name());
         }
+    }
+
+    @Test
+    void rotateMyKeyRotatesOnlyItsOwnKeyAndNeverReturnsIt() {
+        final var description = specNamed("rotate_my_key").description();
+        assertTrue(description.contains("your OWN"), description);
+        assertTrue(description.contains("NEVER"), "the new key must never reach the model context");
+        assertTrue(description.contains("NO_CARRIER_KEY_FILE"), description);
+        assertTrue(description.contains("KEY_SOURCE_NOT_WRITABLE"),
+                "the refusal before rotating must be named so the agent can recognise it");
+        assertTrue(description.contains("administrator"),
+                "rotating another agent's key, and the write-failure recovery, stay with an administrator");
+        assertTrue(properties(specNamed("rotate_my_key")).isEmpty(), "it needs no arguments");
     }
 
     @Test

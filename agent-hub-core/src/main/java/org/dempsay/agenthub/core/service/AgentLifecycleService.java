@@ -102,14 +102,49 @@ public final class AgentLifecycleService implements AgentLifecyclePort {
             if (REVOKED.equals(state)) {
                 return revoke(agentId, credentialId, current);
             }
-            if (!REVOKED.equals(current)) {
-                return Outcome.fail(CONFLICT, "Only a revoked credential can be restored");
+            // A credential that is not active stays that way: a revoked (for example rotated-away)
+            // key can never be brought back, so an agent can never end up with a second live key
+            // alongside its replacement.
+            return Outcome.fail(CONFLICT, "A credential that is " + current + " cannot be restored");
+        }
+    }
+
+    @Override
+    public Outcome<AetherPersisted<AgentCredentialDto>> rotateCredential(final UUID agentId, final UUID credentialId,
+            final String label, final String plaintextKey) {
+        if (plaintextKey == null || plaintextKey.isBlank()) {
+            return Outcome.fail(VALIDATION, "A replacement key is required");
+        }
+        if (agentId == null || credentialId == null) {
+            return Outcome.fail(NOT_FOUND, "Credential not found");
+        }
+        final var wanted = label == null ? null : label.trim();
+        if (wanted != null && wanted.length() > 100) {
+            return Outcome.fail(VALIDATION, "label must be at most 100 characters");
+        }
+        synchronized (lock) {
+            final var found = credentials.get(credentialId);
+            if (found.wasError() || !agentId.toString().equals(found.response().resource().agentId())) {
+                return Outcome.fail(NOT_FOUND, "Credential not found");
             }
-            final var restored = credentials.restore(credentialId);
-            if (restored.wasError()) {
-                return Outcome.fail(INTERNAL, "Failed to restore the credential");
+            final var current = found.response().resource();
+            if (!ACTIVE.equals(current.state())) {
+                return Outcome.fail(CONFLICT, "Only an active credential can be rotated");
             }
-            return Outcome.ok(restored.response());
+            final var resolvedLabel = wanted == null || wanted.isBlank() ? current.label() : wanted;
+            final var replacement = new AgentCredentialDto(agentId.toString(), "unset", resolvedLabel, null,
+                    current.expiresAt(), null, ACTIVE);
+            final var rotated = credentials.rotate(credentialId, replacement, plaintextKey);
+            if (rotated.wasError()) {
+                // A rotation that raced past this service (through the credential port directly) has
+                // already revoked the old credential; report that as the conflict it is.
+                final var now = credentials.get(credentialId);
+                if (now.wasNoError() && !ACTIVE.equals(now.response().resource().state())) {
+                    return Outcome.fail(CONFLICT, "Only an active credential can be rotated");
+                }
+                return Outcome.fail(INTERNAL, "Failed to rotate the credential");
+            }
+            return Outcome.ok(rotated.response());
         }
     }
 

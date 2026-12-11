@@ -25,7 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Suspend, revoke, and restore routes for agents and credentials, and the administrator inventory.
+ * Suspend, revoke, and restore routes for agents, credential revocation, and the administrator inventory.
  *
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  */
@@ -165,7 +165,7 @@ class AgentAdminApiTest {
     }
 
     @Test
-    void aCredentialIsRevokedAndRestoredOnItsOwnAndAudited() {
+    void aCredentialIsRevokedOnItsOwnCannotBeRestoredAndIsAudited() {
         final var alice = register("alice");
         final var credentialId = credentialIdOf("alice");
 
@@ -179,9 +179,14 @@ class AgentAdminApiTest {
                 .get("state").getAsString());
 
         assertEquals(409, credential(alice.id(), credentialId, "revoked", adminKey).statusCode());
-        assertEquals(200, credential(alice.id(), credentialId, "active", adminKey).statusCode());
-        assertEquals(200, get("/api/v1/agents/me", alice.key()).statusCode(), "the same key works again");
-        assertEquals(409, credential(alice.id(), credentialId, "active", adminKey).statusCode());
+        final var before = auditActions().size();
+        final var restore = credential(alice.id(), credentialId, "active", adminKey);
+        assertEquals(409, restore.statusCode(), restore.body());
+        assertEquals("CONFLICT", body(restore).get("code").getAsString());
+        assertTrue(body(restore).get("message").getAsString().contains("cannot be restored"),
+                restore.body());
+        assertEquals(401, get("/api/v1/agents/me", alice.key()).statusCode(), "the revoked key stays revoked");
+        assertEquals(before, auditActions().size(), "a refused restore is not audited");
 
         assertEquals(404, credential(alice.id(), "00000000-0000-0000-0000-000000000000", "revoked", adminKey)
                 .statusCode());
@@ -192,7 +197,8 @@ class AgentAdminApiTest {
                 .statusCode());
 
         final var actions = auditActions();
-        assertEquals(List.of("credential.restore", "credential.revoke"), actions.subList(0, 2));
+        assertEquals("credential.revoke", actions.get(0));
+        assertFalse(actions.contains("credential.restore"), "no restore ever happened");
         final var newest = audit().get(0).getAsJsonObject();
         assertEquals("credential", newest.get("targetType").getAsString());
         assertEquals(credentialId, newest.get("targetId").getAsString());

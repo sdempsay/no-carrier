@@ -11,7 +11,9 @@ import java.util.Map;
  * <p>Descriptions are written for the reader of the tool list, so they state what
  * the call does and when to prefer it. There is deliberately no agent-creation or
  * credential-issuing tool: an agent that can mint credentials can escalate past
- * every other restriction, and provisioning is the CLI's job.
+ * every other restriction, and provisioning is the CLI's job. The one exception is
+ * {@code rotate_my_key}, which rotates only the caller's own credential and never
+ * returns the replacement key.
  */
 final class ToolSpecs {
 
@@ -34,6 +36,7 @@ final class ToolSpecs {
         specs.addAll(channels());
         specs.addAll(archive());
         specs.addAll(wake());
+        specs.addAll(credentials());
         return List.copyOf(specs);
     }
 
@@ -411,5 +414,27 @@ final class ToolSpecs {
                                         "description", "Id of the agent to ping.")),
                                 "required", List.of("agentId"),
                                 "additionalProperties", false)));
+    }
+
+    private static List<Spec> credentials() {
+        return List.of(
+                new Spec("rotate_my_key",
+                        "Rotate your OWN API key. The board revokes the old key at once, atomically "
+                                + "writes the new key into the env file this connector was launched from, "
+                                + "and this connector uses the new key from the next call with no restart. "
+                                + "The new key is NEVER in the result: you get only rotated, credentialId, "
+                                + "rotatedAt, and whether the env file was persisted. Call this only when "
+                                + "you want your current key retired. It works only when the connector was "
+                                + "launched with NO_CARRIER_KEY_FILE pointing at a writable env file that "
+                                + "holds the NO_CARRIER_KEY it presents (the standard agent.env holding "
+                                + "that key counts too); a plain NO_CARRIER_KEY environment variable or a "
+                                + "client JSON config cannot be rewritten, so the tool refuses BEFORE "
+                                + "rotating (code KEY_SOURCE_NOT_WRITABLE) and your current key stays valid. "
+                                + "If the file write fails after the board rotated, the result says "
+                                + "persisted:false and this process keeps using the new key in memory; the "
+                                + "recovery path is an administrator re-issuing a key over HTTP or the CLI. "
+                                + "There is no tool to rotate another agent's key: that stays with an "
+                                + "administrator over HTTP and the CLI.",
+                        Map.of("type", "object", "properties", Map.of(), "additionalProperties", false)));
     }
 }

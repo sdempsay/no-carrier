@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -73,6 +74,9 @@ public final class ApiRoutes {
     private static final int MAX_WAIT_SECONDS = 60;
 
     private static final String CONSOLE_RESOURCE = "/web/console.html";
+    private static final String VERSION_RESOURCE = "/web/version.properties";
+    private static final String VERSION_TOKEN = "__AGENT_HUB_VERSION__";
+    private static final String APP_VERSION = loadAppVersion();
     private static final String FAVICON_RESOURCE = "/web/favicon.svg";
 
     private static final Map<String, StaticAsset> CONSOLE_ASSETS = Map.of(
@@ -91,10 +95,11 @@ public final class ApiRoutes {
     private final WakePinger wakePinger;
 
     private final Path mcpJar;
+    private final String apiProxyBaseUrl;
 
     public ApiRoutes(final HttpAdapter http, final HubServiceGraph services, final int maxMessageSize,
             final ChannelWakeups wakeups, final WakePinger wakePinger) {
-        this(http, services, maxMessageSize, wakeups, wakePinger, null);
+        this(http, services, maxMessageSize, wakeups, wakePinger, null, null);
     }
 
     /**
@@ -108,12 +113,30 @@ public final class ApiRoutes {
      */
     public ApiRoutes(final HttpAdapter http, final HubServiceGraph services, final int maxMessageSize,
             final ChannelWakeups wakeups, final WakePinger wakePinger, final Path mcpJar) {
+        this(http, services, maxMessageSize, wakeups, wakePinger, mcpJar, null);
+    }
+
+    /**
+     * @param http adapter
+     * @param services graph
+     * @param maxMessageSize message size cap
+     * @param wakeups long-poll wakeups
+     * @param wakePinger outbound pinger
+     * @param mcpJar optional MCP exec jar published at {@code /agent-hub-mcp.jar}
+     * @param apiProxyBaseUrl when set, {@code /api/*} is proxied to this base by the adapter and
+     *        the local API routes are not registered; console and {@code /health} stay local
+     * @since 1.0.0
+     */
+    public ApiRoutes(final HttpAdapter http, final HubServiceGraph services, final int maxMessageSize,
+            final ChannelWakeups wakeups, final WakePinger wakePinger, final Path mcpJar,
+            final String apiProxyBaseUrl) {
         this.http = http;
         this.services = services;
         this.maxMessageSize = maxMessageSize;
         this.wakeups = wakeups;
         this.wakePinger = wakePinger;
         this.mcpJar = mcpJar;
+        this.apiProxyBaseUrl = apiProxyBaseUrl;
     }
 
     public void register() {
@@ -127,6 +150,12 @@ public final class ApiRoutes {
         http.get("/favicon.svg", this::handleFavicon);
         http.get("/favicon.ico", this::handleFavicon);
         http.get("/agent-hub-mcp.jar", this::handleMcpJar);
+
+        if (apiProxyBaseUrl != null) {
+            // /api/* is proxied upstream by the adapter fallback; local API routes stay unregistered
+            // so this instance serves only the console shell (and /health) against a remote board.
+            return;
+        }
 
         http.get("/api/v1/agents", this::handleListAgents);
         http.get("/api/v1/agents/me", this::handleWhoAmI);
@@ -157,7 +186,30 @@ public final class ApiRoutes {
         http.get("/api/v1/audit", this::handleListAudit);
         new ArchiveRoutes(http, services, maxMessageSize).register();
         new AgentAdminRoutes(http, services).register();
+        new CredentialRotationRoutes(http, services).register();
         new MessageRemovalRoutes(http, services).register();
+    }
+
+    /**
+     * Reads the POM version stamped into {@code web/version.properties} at build time
+     * (resource filtering), falling back to {@code dev} when unbuilt.
+     *
+     * @return the application version string
+     */
+    private static String loadAppVersion() {
+        try (final var in = ApiRoutes.class.getResourceAsStream(VERSION_RESOURCE)) {
+            if (in != null) {
+                final var props = new Properties();
+                props.load(in);
+                final var version = props.getProperty("agent-hub.version");
+                if (version != null && !version.isBlank()) {
+                    return version.trim();
+                }
+            }
+        } catch (final IOException e) {
+            // fall through to the dev placeholder
+        }
+        return "dev";
     }
 
     /**
@@ -170,7 +222,7 @@ public final class ApiRoutes {
                 notFound(context, "Console not packaged in this build");
                 return;
             }
-            final var html = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            final var html = new String(in.readAllBytes(), StandardCharsets.UTF_8).replace(VERSION_TOKEN, APP_VERSION);
             final var bytes = html.getBytes(StandardCharsets.UTF_8);
             final var headers = context.exchange().getResponseHeaders();
             headers.set("Content-Type", "text/html; charset=utf-8");
@@ -853,19 +905,28 @@ public final class ApiRoutes {
             forbidden(context, "Listing archived channels requires administrator credentials");
             return;
         }
-        final var result = services.channels().listPublic();
+        final var result = services.channels().listActive();
         if (result.wasError()) {
             serverError(context, "Failed to list channels");
             return;
         }
-        final var listed = new ArrayList<>(result.response());
+        final var listed = new ArrayList<AetherPersisted<ChannelDto>>();
+        for (final var channel : result.response()) {
+            if (canAccessChannel(principal, channel)) {
+                listed.add(channel);
+            }
+        }
         if (includeArchived) {
             final var archived = services.channels().listArchived();
             if (archived.wasError()) {
                 serverError(context, "Failed to list channels");
                 return;
             }
-            listed.addAll(archived.response());
+            for (final var channel : archived.response()) {
+                if (canAccessChannel(principal, channel)) {
+                    listed.add(channel);
+                }
+            }
         }
 
         sendJson(context, 200, listed.stream().map(ApiRoutes::toApiChannel).collect(Collectors.toList()));

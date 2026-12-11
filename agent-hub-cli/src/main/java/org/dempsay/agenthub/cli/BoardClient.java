@@ -434,6 +434,29 @@ final class BoardClient {
     }
 
     /**
+     * Rotates one credential. The old key is revoked by the board in the same operation.
+     *
+     * <p>A successful answer carries the new plaintext key exactly once, in {@code apiKey}; error
+     * answers carry only the board's code and message. Callers must not log the successful answer.
+     *
+     * @param adminKey administrator key
+     * @param agentId agent that owns the credential
+     * @param credentialId credential to rotate
+     * @param label label for the replacement credential, or null to keep the old label
+     * @return the board's answer, which holds {@code apiKey} and the new credential on success
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> rotateCredential(final String adminKey, final String agentId,
+            final String credentialId, final String label) {
+        final var payload = new JsonObject();
+        if (label != null && !label.isBlank()) {
+            payload.addProperty("label", label.trim());
+        }
+        return exchange("POST", "/api/v1/agents/" + agentId + "/credentials/" + credentialId + "/rotate",
+                adminKey, payload.toString());
+    }
+
+    /**
      * One JSON answer from the board, including error statuses.
      *
      * @param status HTTP status

@@ -45,6 +45,10 @@ public final class HubRuntime implements AutoCloseable {
      */
     public static HubRuntime start(final AppConfig config) throws IOException {
         final HttpAdapter http = new HttpAdapter(config.port(), config.bindAddress());
+        if (config.apiProxyBaseUrl() != null) {
+            http.setApiProxyBaseUrl(config.apiProxyBaseUrl(), config.apiProxyTimeoutSeconds(),
+                    config.apiProxyMaxBodyBytes());
+        }
         final var wakeups = new ChannelWakeups();
         final var pinger = new WakePinger();
         final var notifier = new AgentWakeNotifier(pinger, wakeups);
@@ -62,15 +66,25 @@ public final class HubRuntime implements AutoCloseable {
 
         String adminKey = null;
         if (!graph.bootstrap().adminExists()) {
-            adminKey = UUID.randomUUID().toString().replace("-", "");
+            final var seed = config.adminKeySeed();
+            if (seed != null) {
+                adminKey = seed;
+                LOG.info("seeding the administrator key from the environment because the store is fresh");
+            } else {
+                adminKey = UUID.randomUUID().toString().replace("-", "");
+            }
             if (graph.bootstrap().initializeAdmin(BootstrapCredentialService.ADMIN_NAME, adminKey).wasError()) {
                 pinger.close();
                 http.close();
                 throw new IllegalStateException("Unable to bootstrap the administrator credential");
             }
+        } else if (config.adminKeySeed() != null) {
+            LOG.warning("an administrator already exists; ignoring the environment-supplied"
+                    + " administrator key and keeping the existing key");
         }
 
-        new ApiRoutes(http, graph, config.maxMessageSize(), wakeups, pinger, config.mcpJar()).register();
+        new ApiRoutes(http, graph, config.maxMessageSize(), wakeups, pinger, config.mcpJar(),
+                config.apiProxyBaseUrl()).register();
         http.start();
         return new HubRuntime(config, http, adminKey, pinger, graph);
     }
@@ -84,7 +98,9 @@ public final class HubRuntime implements AutoCloseable {
     }
 
     /**
-     * The one-time administrator key, or {@code null} when the store was not empty.
+     * The administrator key for a freshly bootstrapped store — either the operator's
+     * seed from {@code AGENT_HUB_ADMIN_KEY} or a generated one — or {@code null} when
+     * the store already had an administrator. Never log this value.
      *
      * @return the bootstrap key
      */

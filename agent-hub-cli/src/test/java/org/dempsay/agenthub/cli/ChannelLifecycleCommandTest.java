@@ -115,8 +115,8 @@ class ChannelLifecycleCommandTest {
                 "--base", base, "--key", adminKey);
         assertEquals(1, unconfirmed.exit());
         assertTrue(unconfirmed.err().contains("confirm"), unconfirmed.err());
-        assertFalse(cli("admin", "channel", "list", "--base", base, "--key", adminKey).out().contains("vault"),
-                "still private");
+        assertTrue(cli("admin", "channel", "list", "--base", base, "--key", adminKey).out().contains("vault"),
+                "an administrator sees a private channel in the list now");
 
         final var opened = cli("admin", "channel", "visibility", "--channel", "vault", "--visibility", "public",
                 "--confirm", "--base", base, "--key", adminKey);

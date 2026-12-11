@@ -267,7 +267,7 @@ class WakePingTest {
         assertEquals(SECRET, hits.get(0).customHeader(), "the ping itself carries the secret, in the configured header");
         assertFalse(hits.get(0).body().contains("visible"), "message content must never appear in wake body");
         assertTrue(json(hits.get(0).body()).has("seq"));
-        assertEquals("{}", hits.get(1).body(), "admin test wake keeps empty JSON body");
+        assertEquals("{\"test\":true}", hits.get(1).body(), "admin test wake is marked as a test ping");
         final var view = json(bodies.get(0));
         assertTrue(view.get("wakeConfigured").getAsBoolean());
         assertEquals("127.0.0.1", view.get("wakeUrlHost").getAsString());
@@ -497,11 +497,11 @@ class WakePingTest {
             assertEquals(1, awaitCount(1, 2_000));
             assertEquals(1L, json(hits.get(0).body()).get("seq").getAsLong());
 
-            // Admin test wake sends "{}" and does not consume seq.
+            // Admin test wake sends {"test":true} and does not consume seq.
             final var tested = post("/api/v1/agents/" + peytonId + "/wake/test", "{}", adminKey);
             assertEquals(200, tested.statusCode());
             assertEquals(2, awaitCount(2, 2_000));
-            assertEquals("{}", hits.get(1).body());
+            assertEquals("{\"test\":true}", hits.get(1).body());
 
             // Clear and re-set wake URL: seq must still continue from 2.
             assertEquals(200, delete("/api/v1/agents/" + peytonId + "/wake", adminKey).statusCode());

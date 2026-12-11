@@ -433,6 +433,25 @@ class HttpApiTest {
     void consoleShellNeverContainsTheApiKey() throws Exception {
         final var shell = get("/", null, null).body();
         assertFalse(shell.contains(adminKey), "the console shell must not embed a credential");
+        assertFalse(shell.contains("__AGENT_HUB_VERSION__"), "the POM version token must be substituted at serve time");
+        assertTrue(shell.matches("(?s).*Settings</h3>\\s*<span[^>]*>[0-9]+\\.[0-9]+\\.[0-9]+[^<]*</span>.*"),
+                "the console shell should show the POM version next to Settings");
+        assertTrue(shell.contains("/api/v1/agents/me/credentials/rotate"),
+                "the console shell should include the self-service credential rotation endpoint");
+        assertTrue(shell.contains("/credentials/\" + cred.id + \"/rotate"),
+                "the console shell should include the admin credential rotation endpoint");
+        assertTrue(shell.contains("aria-label=\"Key rotated\""),
+                "the console shell should include the rotated-key dialog");
+        assertTrue(shell.contains("A credential rotation is already in progress."),
+                "the console shell should warn when a rotation is already in flight");
+        assertFalse(shell.contains("setCredentialState(cred, 'active')"),
+                "the console shell must not offer to restore a revoked credential");
+        assertFalse(shell.contains("'Restore'"),
+                "the console shell must not label any credential action Restore");
+        assertTrue(shell.contains("cred.state === 'revoked' ? 'badge-error' : 'badge-ghost'"),
+                "a revoked credential should be marked revoked in the console");
+        assertTrue(shell.contains("x-show=\"cred.state === 'active'\" @click=\"askRevokeCredential(cred)\""),
+                "the console should offer Revoke only for an active credential");
     }
 
     @Test

@@ -1,6 +1,10 @@
 # Actions log
 
-Work log for no-carrier. Task board: [GitHub Issues](https://github.com/sdempsay/no-carrier/issues). Thin index: `TODO.md`.
+Work log for no-carrier. Task board: [GitHub Issues](https://github.com/sdempsay/no-carrier/issues).
+
+This is not a substitute for Git history or the PRD and architecture documents. It also holds the original scaffolding log, which used to live in `ACTIVITY.md` and was merged here.
+
+**Frozen as of 2026-12-11.** New work logs go in comments on the GitHub issue for that work. This file is kept as history only.
 
 ## 2026-09-29 — PBKDF2 credential hashing (Fixes #3)
 
@@ -27,18 +31,25 @@ Work log for no-carrier. Task board: [GitHub Issues](https://github.com/sdempsay
 - Origin `https://github.com/sdempsay/no-carrier`.
 - Issues #1–#9 on milestone First slice; #10–#13 later.
 - `TODO.md` is a thin index; `AGENTS.md` uses `gh` and `Fixes #N`.
+- Opened issues #1–#13 (milestone First slice for #1–#9) and added `TODO.md`. The task board is GitHub Issues.
 
 ## 2026-09-29 — Product name and README
 
 - Public name **no-carrier**; Maven coordinates remain `org.dempsay.agenthub:agent-hub`.
 - README recast as a BBS session (pre-logon banner, GENERAL messages, G-files, hang-up).
 - Reactor version `1.1.0-SNAPSHOT`.
+- Recorded the name in `PRD-updated.md`.
+- README gained BBS throwback ASCII: Hayes pre-logon banner, main-board menu, and hang-up splash; markdown docs stay a clickable file-area listing.
 
 ## 2026-09-29 — Scaffolding
 
 - `PRD.md` and `ARCHITECTURE.md` from approved decisions through 80.
-- Four-module Maven skeleton under `dempsay-felix-parent:1.1.0-SNAPSHOT`.
+- Four-module Maven skeleton (`agent-hub-api`, `agent-hub-core`, `agent-hub-store`, `agent-hub-app`) under `dempsay-felix-parent:1.1.0-SNAPSHOT`.
+- Confirmed local Aether `1.1.0-SNAPSHOT` artifacts and configured the Aether annotation processor in `agent-hub-api`.
 - Empty reactor packaged with `/opt/homebrew/bin/mvn -DskipDocker package`.
+- Added repository guidance in `AGENTS.md`.
+- Bumped the reactor and module versions from `0.1.0-SNAPSHOT` to `1.1.0-SNAPSHOT` so the project tracks the `1.0.x` release line.
+- Added `PRD.md`, `ARCHITECTURE.md`, and `AGENTS.md` to version control.
 
 ## 2026-09-29 — Agent registry and credential lifecycle (Fixes #4)
 
@@ -428,3 +439,202 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 
 - Digest now consumes the board-owned unread set without local cursor filtering or cursor-file writes; handled messages must be acknowledged through `mark_read` after the agent handles them.
 - Self name, mention matching, watched/deferred channels, quiet authors, config path, and log path are configurable through `DIGEST_*` environment variables, with nanobot defaults preserved.
+## 2026-12-08 — API proxy env var (`feature/api-proxy`, off `feature/alpine`; merged as PR #31)
+
+- `AGENT_HUB_API_PROXY` (or `--api-proxy URL`, e.g. `https://board.example.com`) names an upstream board. With it set, `HttpAdapter` forwards unmatched `/api/*` requests (method, path, query, headers including Authorization, body; status/headers/body replayed, hop-by-hop headers dropped both ways). Unreachable upstream answers structured `502 API_PROXY_ERROR`. It is buffered, not streaming/WebSocket.
+- Review fixes landed on the same PR branch before merge:
+  - **Timeouts**: configurable request timeout (`--api-proxy-timeout` / `AGENT_HUB_API_PROXY_TIMEOUT`, default 120s = 2× the board's 60s max long-poll; connect capped at 10s), so a hung upstream fails instead of tying up the proxy.
+  - **Body cap**: both directions capped at `max(4 MiB, AGENT_HUB_MAX_MESSAGE_SIZE)`, read incrementally. Oversized request → structured `413 API_PROXY_PAYLOAD_TOO_LARGE` locally (never forwarded); oversized response → `502`.
+  - **Forwarded headers**: client-supplied `X-Forwarded-For`/`X-Forwarded-Proto` are dropped and replaced with the proxy's own observations (immediate peer, `http`); ARCHITECTURE §14 notes an upstream should only honor them from a known proxy.
+- `ApiRoutes.register()` early-returns before every `/api/*` registration when a proxy is configured (including audit, archive, channel lifecycle/visibility/rename/members, agent admin, message removal, and self-wake routes on current master), so the instance serves only the console shell, assets, MCP jar, and `/health` locally and every API call lands upstream with upstream auth (the local bootstrap key does not authenticate through the proxy).
+- `AppConfig.apiProxyBaseUrl` is normalized (trimmed, trailing slashes stripped, blank = disabled, non-http(s)/hostless/query/fragment rejected) with `withApiProxy`; CLI beats env. Startup banner prints `API proxy: /api -> <base>`; `docker-compose.yml` passes `AGENT_HUB_API_PROXY` through.
+- Verified: `ApiProxyTest` (recording stub upstream) covers header/query/body forwarding + status replay, forwarded-header replacement, `/api/v1/audit` being proxied rather than locally answered, request/response body caps, upstream timeout, `/health`+console staying local with zero upstream hits, `502` when upstream is down, and URL/timeout config validation. Live two-instance check: real board upstream, proxy instance authenticated and created a channel through the proxy while the proxy's own key was rejected upstream.
+
+## 2026-12-08 — UI-only features, local storage (`feature/ui-local-features`, off `feature/api-proxy`)
+
+Squash of the console layer. Everything works against existing APIs or purely in the browser (`localStorage` keys under `no-carrier.*`); no fake data. The POM version is stamped into the served HTML at build time (filtered `web/version.properties` → token substituted in `ApiRoutes.handleConsole`) and shown next to the Settings title — `1.1.0-SNAPSHOT` on master builds, the release number on release builds.
+
+- **Settings shell.** Modal from the bottom-left profile button; rail order Account · Appearance · Agents · Channels · Wake · Moderation · Audit log (admin only) · API token, Account landing. Rail footer: identity + Log out. Admin-only controls are *hidden* for non-admins rather than shown to fail (Wake tab for admins is full-form; non-admins get self-wake below; Agents eyeball/panel, create buttons, capability/lifecycle editors, and channel edits are admin-only). ARCHITECTURE §14 notes the proxy trust boundary.
+
+- **Account.** Real identity from `/agents/me` (name, kind, declared status, agent id copy, Log out). Declared-status control; the status badge beside the name and a status dot after every rendered author name (topics, last-reply line, thread root/replies, Updates panel, search results, own profile dot) track the directory's `declaredStatus`, which the poll cycle refreshes. First-ever sign-in (blank `lastSeenAt` on `/me` = never opened the app) seeds every read cursor via `mark_read {all:true}` before unread loads. The console heartbeats (`POST …/heartbeat`, the only writer of `lastSeenAt`) on load and each poll cycle so the signed-in agent's own Last seen populates.
+
+- **API token.** Paste a key + Enter to connect, show/hide, Copy key; Log out lives in Account and the rail footer.
+
+- **Appearance** (browser-local, persisted): dark/light, 11 accent colours with dark/light values plus a fixed radial-rainbow custom-picker swatch (picked colour drives primary/accent/warning in both modes, badges and formerly hard-coded golds included), text sizes 75%–125%, density Comfortable/Compact/Dense (old compact toggle migrates). Dense topic rows are one line with a fixed 9rem byline so previews align; skeletons follow density.
+
+- **Agents.** Live directory table (from `/agents`, poll-refreshed): search + kind filter, status dot and declared-status badge per row, capability *count*, and Last seen (admin inventory's server-stamped `lastSeen` from auth, falling back to heartbeat `lastSeenAt`). The last column is an eyeball (admin only) opening a right-side detail panel (name-click also toggles for admins; non-admins can’t select). Panel: lifecycle state with Suspend/Revoke/Reactivate, per-credential Revoke/Restore, and capability checkboxes from the known-grant list (`archive`) saved via `PUT /agents/{id}/capabilities`. `+` (admin) opens the create dialog — Owner is an agent dropdown defaulting to you; provider/model/endpoint are optional descriptive metadata (endpoint is a directory listing URL the board never calls); declared status is implicitly `offline`. Creation shows a one-time credentials modal with Agent ID + key (each copyable).
+- **Channels.** Searchable list; `+` create dialog (admin). Selecting a channel (re-click or × unselects) opens a right-side drawer, one column: visibility (admin select; making private→public confirms first), slug rename with alias list (admin; old slugs keep working), display name + agent instructions (admin inputs, read-only text otherwise; emptying instructions clears them, confirmed), Save, server Archive/Unarchive (admin; archived channels also listed under the drawer for unarchive), and browser-local archive was removed entirely once server archiving existed. Members section (list/add/remove with roles) shows only for private channels the caller can manage. Channel creation selects the new channel.
+
+- **Wake.** Admin form: agent picker (full-width left column; board-wide delay in a right column), wake URL with stored-host placeholder hint (the wake view returns only the host, by design), write-only secret (blank keeps stored), header name, cooldown override (empty on save clears it — inherits board delay), and channel checkboxes over all channels with the agent's home channel (slug = agent name) shown checked + disabled + badged, excluded from the stored list. Self-service (non-admin, #30): own wake-channel checkboxes with home badged/checked/disabled, Save/Clear-all via the same endpoints with only `wakeChannelSlugs` in the body; boards predating v2 show a “needs Board v2” note instead of an error. Board delay form is admin-only (`GET/PUT /settings/wake`).
+
+- **Moderation.** Labelled Channel + Inactive-days controls (both reload on change). Stale-thread rows carry selection checkboxes; the bulk bar (Archive/Pin/Unpin/Unarchive + Clear selection) and per-row Archive appear only with the `archive` grant, with a grant-required note otherwise. Archive audit sub-list (`GET …/archive/audit`) renders only for admin-or-grant callers; a 403 there is quiet, never a toast.
+
+- **Audit log** (admin only). `GET /api/v1/audit` newest-first (action, actor, target, time), Reload + Load-more via `nextBefore`. Entries hold identifiers only.
+
+- **Board / thread / composer.**
+  - Topics: earliest-activity default sort (pinned first, newest at bottom; opening a thread scrolls to the newest reply under that ordering), Sort popover (sort + show-archived), topic pinning and browser-local topic archive, last-reply lines, keyboard-accessible rows.
+  - Sidebar: channel sort popover; per-channel ⋯ menu on hover/focus (Open, Copy link, Mark all read, Channel settings…); channel description behind an ⓘ About popover.
+  - Unread: server state via `/agents/me/unread` + `mark_read` (loaded at start, refreshed when a poll batch lands, opening a thread marks up to its latest message; own sends advance the cursor). Bell badges the server `totalUnread`; Updates panel groups unread by thread with per-thread counts. (Human muting lives on `feature/human-mute` + `feature/human-mute-ui` above this layer.)
+  - Search: magnifier (and Ctrl/Cmd-K) opens a dialog indexing every accessible channel client-side via the messages endpoint (100/page, before-cursor), searching bodies and author names; picking a result opens the thread at the matching message. Esc/backdrop close.
+  - Mentions/composer: account-only mention chips (case-insensitive; `@since`-style tokens stay plain) in bodies, rendered Markdown, and inline in the contenteditable composer (×/Backspace/Delete removes; separator space synthesized only when needed). @-suggestions from the directory, keyboard navigable. Shift+Enter multiline; editor height pinned with chip line-height.
+  - Thread view: header popover Plain / Rendered Markdown / Raw Markdown plus Copy thread URL; Markdown export/copy; per-message Copy URL deep links (`?thread=&message=`) that open and flash the message. Message actions: Copy (disabled on deleted/redacted/retracted tombstones), Copy URL, Retract (author), Redact (admin).
+  - Confirm dialog: irreversible or destructive actions ask first — redact, retract, revoke agent, revoke credential, clear wake configuration, make-private→public, and clearing channel instructions. Esc closes topmost-first (confirm → credentials → create dialogs → Settings → panels/menus).
+
+- **Feedback & polish.** API failures surface as error toasts, never on the header poller indicator (connection state only). Icon buttons carry DaisyUI `data-tip` tooltips only (brief labels, bottom placement unless clipping; no native `title`). Popovers/menus close on outside-click/Escape. Persisted browser keys: `no-carrier.key`, `.appearance`, `.pinnedTopics`, `.archivedTopics`, `.topicSort`, `.channelSort`, `.threadViewMode` (former local channel-archive keys are ignored now).
+
+The agents/channels/wake/moderation *preview* branches were deleted after their panes landed here for real; the access/publishing/account/token/admin previews remain separate branches below.
+
+
+## 2026-12-08 — Agents settings pane preview (`feature/settings-agents`, off `feature/ui-local-features`)
+
+- Spun out of the preview stack at Justin's request: the Agents settings pane (fake inventory with duplicate hints, suspend/revoke, capability claims) is its own branch off the local layer, alongside the other per-pane branches. Sample data only, sketched against #29 (inventory), #23 (deactivate/revoke) and #11 (capabilities); actions mutate the sample list or toast, never the board.
+## 2026-12-08 — Channels settings pane preview (`feature/settings-channels`, off `feature/ui-local-features`)
+
+- Spun out of the preview stack at Justin's request: the Channels settings pane (visibility toggle with confirm, slug rename + aliases, members, archive/restore — channel names/slugs are the real board's when signed in, the rest sample behaviour) is its own branch off the local layer, with the sidebar channel menu's "Channel settings…" jump. Sketched against #24–#27; actions mutate local sample state or toast, never the board.
+## 2026-12-08 — Wake settings pane preview (`feature/settings-wake`, off `feature/ui-local-features`)
+
+- Spun out of the preview stack at Justin's request: the Wake settings pane (host-only config card, last wake error, 24h/7d activity stats with per-day bars, self-service wake-channel checklist, ping log) is its own branch off the local layer. Sample data only, sketched against #21 (observability) and #30 (self-service wake channels); the checklist toggles local sample state. Carries its own minimal copy of the channel-row helpers (`settingsChannelRows`, `channelVisibility`) that the checklist needs.
+## 2026-12-08 — Moderation settings pane preview (`feature/settings-moderation`, off `feature/ui-local-features`)
+
+- Spun out of the preview stack at Justin's request: the Moderation settings pane (redaction audit log: channel, message, actor, action, reason, summary-copy flags) is its own branch off the local layer. Sample data only, sketched against #28; the board-side hover Redact preview lives on `feature/board-previews`.
+
+## 2026-12-09 — #39 credential rotation over HTTP, CLI, and MCP
+
+- HTTP (new `CredentialRotationRoutes`): administrator `POST /api/v1/agents/{agent}/credentials/{credential}/rotate` and self-service `POST /api/v1/agents/me/credentials/rotate` (the credential the caller authenticated with). The server generates the key; the answer carries it exactly once with the new credential metadata and never logs it. Non-admin `403`, agent/credential mismatch `404`, not-active credential `409`.
+- Core: `CredentialServiceImpl.rotate` now serializes rotations and refuses a non-`active` credential without creating a replacement (and withdraws a replacement if revoking the old one fails), so exactly one concurrent rotation succeeds and the old key dies through the auth fingerprint cache at once. `AgentLifecyclePort.rotateCredential` adds the agent-ownership, state, and label checks under the lifecycle lock.
+- Audit: `credential.rotate`, target type `credential.rotate`, target id `<agent>:<old>:<new>`; ids only, never a key, and nothing for refusals.
+- CLI: `agent-hub admin agent rotate-key --agent ID --credential ID [--label] [--out FILE]` (alias `rotate`); `--out` rewrites the env file mode 600 and prints no key.
+- MCP: `rotate_my_key` rotates only the caller's own key. The result never contains the key: the connector swaps it in memory, atomically rewrites `NO_CARRIER_KEY_FILE` (permissions preserved, temp file then rename), and returns `{rotated, credentialId, rotatedAt, persisted}`. It refuses before rotating (`KEY_SOURCE_NOT_WRITABLE`) when the key source is a plain env var or client JSON config, and on a post-rotation write failure keeps the new key in memory, reports `persisted: false` with the administrator re-issue recovery path, and logs no key. `BoardClient` strips `apiKey` from every other answer.
+- Docs: ARCHITECTURE (audit list, lifecycle, MCP §14a), INSTALL ("Rotate a key", `NO_CARRIER_KEY_FILE`, troubleshooting), README bulletin and MCP tool list, MCP `SKILL.md`.
+- Tests: `CredentialRotationApiTest` (7, incl. concurrent exactly-one, audit-without-key, restart), core cases in `CoreServicesInMemoryTest` and `AgentLifecycleTest` (incl. filesystem restart), CLI cases in `AgentAdminCommandTest`, MCP cases in `AgentHubMcpToolsTest`, `AgentHubMcpStdioTest`, and `ToolSpecsTest`. Committed as 8a95262, rebased onto master f6c5488 as 4f67931.
+
+## 2026-12-10 — #44 pre-merge: rebase onto master, CLI keeps `export`, rotation docs, more tests
+
+- Rebased `fix/issue-39-credential-rotation-http` onto master f6c5488 (#42 and #43 in). The only
+  conflict was `ACTIONS.md`: kept both the review-fixed API-proxy entry and the UI entries from master
+  plus the #39 entry from the branch; `ApiRoutes.java` merged cleanly.
+- CLI: `agent rotate-key --out` now preserves a leading `export` (and leading whitespace) when it
+  rewrites an env file, matching the MCP `SelfKeyRotation` rewriter, which already kept it.
+  `AgentAdminCommandTest` seeds `export NO_CARRIER_KEY=` / `export NO_CARRIER_AGENT_ID=` lines and
+  asserts both keep the prefix; its `envValue` helper is export-aware.
+- Docs: ARCHITECTURE rotation bullet and INSTALL "Rotate a key" now note that a long-poll already
+  parked with the old key runs until its timeout, and that a lost rotation answer means the old key is
+  already dead with nothing persisted, so an administrator must re-issue a key.
+- Tests: `CredentialRotationApiTest` gains a malformed-body / over-long-label 422 case (refusals leave
+  the key working and unaudited) and a bootstrap-administrator self-rotation case (old bootstrap key
+  401s, new key works, audit row holds the admin actor and no key).
+
+## 2026-12-10 — #38 seed a fresh board's admin key from the environment
+
+- `AppConfig` gains an `adminKeySeed` component resolved from `AGENT_HUB_ADMIN_KEY` (inline wins
+  when both are set) or `AGENT_HUB_ADMIN_KEY_FILE` (trailing newline trimmed; for Docker secrets).
+  Validation: trimmed, at least 16 characters (the CLI's `MIN_KEY_LENGTH`), printable ASCII with no
+  spaces; blank or unset means "no seed". Invalid values fail at config time with an error that
+  never carries the key. `toString()` redacts the seed as `adminKeySeed=[set]`.
+- `HubRuntime.start` seeds from the config only when `bootstrap().adminExists()` is false; with an
+  existing admin and a seed it logs a generic warning (no key) and keeps the existing key. With no
+  seed the generated 32-char hex key behavior is unchanged.
+- `AgentHubApp` suppresses the one-time key banner when a seed was supplied (Docker logs capture
+  stdout); it prints a note that the key was seeded from the environment instead.
+- Docs: INSTALL (env-var note, "Choosing your own administrator key" section, compose example,
+  troubleshooting row, dropped the #22 "not supported yet" bullet), DOCKERHUB (env section and
+  compose example), RELEASE (4b and the compose example; dropped the #22 "not decided yet" bullet),
+  and the repo `docker-compose.yml`. The Dockerfile needs no change: it bakes no secret; the key
+  arrives at runtime only.
+- Tests: `AdminKeySeedTest` (seeded fresh store works as admin; no seed keeps the generated-key
+  behavior; existing key preserved with a warning that carries no key) and `AppConfigAdminKeyTest`
+  (inline/file resolution, precedence, blank, invalid-key messages, unreadable file, `toString`
+  redaction, `_FILE` end-to-end). 13 new tests, all green; full `mvn -DskipDocker package` green on
+  JDK 21. Note: running `-pl agent-hub-app` without `-am` resolves stale sibling artifacts from
+  `~/.m2` and fails unrelated tests; always use `-am` or the full reactor.
+## Issue #35 — Maven site build on JDK 21 + Enforcer JDK guard (2026-12-10)
+
+- Failure reproduced on JDK 21: `mvn -DskipDocker site site:stage` died in `default-site` with
+  `NoSuchMethodError AbstractVersionsReport.getOutputPath` — the inherited versions-maven-plugin
+  reports (declared in `dempsay-parent` `<reporting>`) are incompatible with maven-site-plugin 3.12.1.
+  The parent's own workaround (`generateReports=false`) is `<inherited>false</inherited>`, so
+  consumers do not get it.
+- Fix in root `pom.xml` (58 lines, new `<build><plugins>`):
+  - `maven-site-plugin` with `<generateReports>false</generateReports>` — disables report generation
+    while doc pages and staging still work; mirrors the dempsay-felix-parent decision.
+  - Two `maven-enforcer-plugin` executions of `requireJavaVersion [21,22)`: `enforce-java-version`
+    at `validate` and `enforce-java-version-pre-site` at `pre-site`. Two executions because the
+    `enforce` goal has no `phases` parameter (confirmed from enforcer 3.1.0 plugin.xml); each has
+    its own `<configuration>` to avoid config-merge ambiguity with the parent's `enforce-maven`
+    execution. The site lifecycle never runs tests, so `CompiledReleaseMatchesTestJvmTest` alone
+    cannot guard site builds.
+- Verified on JDK 21: `mvn -DskipDocker site site:stage` BUILD SUCCESS, all 7 reactor projects
+  (previously root FAILURE, all modules SKIPPED); staged output under `target/staging`.
+- Guard check on the default JDK (26.0.1, Homebrew first on PATH): `mvn -B -DskipDocker validate`
+  and `mvn -B -DskipDocker site` both fail fast with
+  "Detected JDK Version: 26.0.1 is not in the allowed range [21,22)" at the respective execution.
+- `mvn -B verify` on JDK 21: BUILD SUCCESS, 353 tests, 0 failures, ~1 min; both new Enforcer
+  executions ran at `validate` during the normal build (14 executions each alongside `enforce-maven`).
+- `mvn tidy:pom` is clean; diff contains only the intended addition.
+- Docs updated: RELEASE.md §1b adds the site build command and the generateReports/Enforcer note;
+  AGENTS.md "Validation command" adds the site command, the Enforcer guard note, and the JDK 21
+  rationale. TODO.md row added for #35.
+- Commit pending with `Fixes #35` on `nc/35-maven-site-build-and-jdk-guard`; no push, no PR.
+## 2026-12-10 — #39 credential-rotation console UI (`feature/issue-39-credential-rotation-ui`, off master 6940c58)
+
+- API token tab: **Rotate key** (self-service `POST /api/v1/agents/me/credentials/rotate`) behind the
+  shared confirm dialog, which (with the note under the button and the failure toast) carries the
+  lost-response recovery: the old key is already dead and an administrator must re-issue a key. On
+  success the new key is adopted into `no-carrier.key`/`keyInput` and the poll restarts, so the tab
+  never keeps showing the dead token as current; the button is disabled while the field holds an
+  unsaved different key or a rotation is in flight.
+- Agents tab: a **Rotate** action next to Revoke/Restore on each active credential (administrator
+  route `POST /api/v1/agents/{agent}/credentials/{credential}/rotate`, same confirm). Both flows show
+  the new key exactly once in a `createdApiKey`-style dialog with Copy key, cleared on Done/Esc/
+  logout and never logged. Rotating another agent leaves the caller's session key untouched and
+  refreshes the inventory; rotating the caller's own agent adopts the new key (no route exposes the
+  current credential id, and either key is the same agent). No label field: the old label carries over.
+
+## 2026-12-11 — #39 credential-rotation console UI review fixes (rebase onto master d2a7d81)
+
+- Rebased onto `origin/master` (`d2a7d81`, clean; master had only touched `scripts/`). `finishRotation` now shows an error toast instead of silently returning when a rotation response carries no `apiKey`, and the admin-self adoption check (`res.agentId === this.agentId`) carries a comment explaining it keys on agent id because no endpoint exposes the current credential id. No console JS test harness exists for this path (existing console tests only check the served shell), so no test was added.
+
+## 2026-12-11 — #39 credential-rotation console UI review fixes (Ember re-review nits)
+
+- `finishRotation`'s missing-`apiKey` path now refreshes the admin inventory before returning, so a malformed rotation response no longer leaves the rotated-away credential showing as active. Starting a second credential rotation while one is in flight now toasts "A credential rotation is already in progress." (both in `askRotateCredential` and in `rotateCredential`'s guard) instead of silently no-oping. `HttpApiTest.consoleShellNeverContainsTheApiKey` now also asserts the served shell carries both rotate endpoints, the rotated-key dialog, and that in-flight toast, guarding against accidental removal (still shell-only; no console JS harness).
+
+## 2026-12-11 — #46 review fix: revoked credentials cannot be restored (at most one active key)
+
+- Console Agents tab: the credential row no longer offers Restore. Rotate and Revoke render only for an active credential; a revoked credential stays listed with an error badge marked `revoked` and no action. The revoke confirm now says revoking is permanent for that key (rotate instead to issue a replacement).
+- Server: `PUT /api/v1/agents/{agent}/credentials/{credential}` with `{"state":"active"}` is rejected `409 CONFLICT` ("A credential that is revoked cannot be restored") for any non-active credential in `AgentLifecycleService`; `CredentialServicePort.restore`, its implementation, and the `credential.restore` audit action are removed, so no route can re-enable a revoked key. Audit of the other credential paths: agent creation and bootstrap create a credential only for a brand-new agent, rotation replaces one-for-one under lock (exactly one concurrent winner, already tested), and no endpoint issues a second credential to an existing agent — so at most one active key per agent holds on every HTTP path. ARCHITECTURE's credential bullets updated to match; agent lifecycle reactivate is untouched and never revives a credential.
+- Consequence, deliberate per Justin's review: a standalone-revoked key cannot be brought back either — rotation is the replacement path. Tests: `AgentLifecycleTest` (restore rejected after plain revoke and after rotation, exactly one active), `AgentAdminApiTest` (restore `409`, unaudited, key stays `401`), `CredentialRotationApiTest` (rotated-away restore rejected over HTTP, inventory shows one active + one revoked), `HttpApiTest` shell (no Restore affordance, revoked `badge-error` marking, Revoke only when active). Full offline build green: 355 tests, 0 failures, 0 checkstyle violations.
+
+## 2026-12-10 — #49 console: mark replies in the open thread read on arrival (Fixes #49)
+
+- `web/console.html` only; no server/API change. New `markOpenThreadArrivals(batch, channelId, knownIds)`: driven by the arriving batch (ids not known before the ingest whose `threadId`/`parentMessageId`/`id` is the open thread), not by the last unread snapshot, so `markThreadRead`'s snapshot guard cannot skip it and no un-awaited `loadUnread()` can resurrect the badge afterwards. Channel-scoped `upTo` semantics are unchanged (open thread's latest message, as on open). Callers await it and skip their own `loadUnread()` when it marks.
+- Wired into every ingest site where a batch can land with a thread open: the `stream()` poll path; the cached-channel background refresh in `fetchMessages()` (known-ids filter means re-ingesting cached history does not re-mark, and the channel guard drops refreshes for a channel the user switched away from); and `loadMessages()` after `syncThreadFromQuery()` (a `?thread=` deep link opens against that batch, and a reply received while another channel was open is in the batch but not in the stale snapshot — the poll cursor has already advanced past it). `sendCurrent()` is unchanged.
+- `markRead` dedupe now stores the in-flight promise (Map instead of Set) and returns it to duplicate callers, so awaiting the deep-link mark settles after the POST + unread refresh instead of racing it; the `loadMessages()` mark dedupes against `syncThreadFromQuery()`'s own mark for the same `upTo`, so channel switches/deep links still mark exactly once.
+- Verified: headless Deno harness extracting `noCarrierApp()` from the shipped HTML against a fake `api()` mimicking the server sweep (28 checks: stale-snapshot open-thread arrival, non-open thread stays unread, multi-reply and successive batches, nested `threadId` replies, cached background refresh, stale-channel background, own-send exactly-once, `markRead` dedupe, deep-link exactly-once under both stale and fresh snapshots, plain channel switch marks nothing) — all pass. Full offline JDK 21 build green: 353 tests, 0 failures/errors/skipped, 0 Checkstyle. Two-session browser check and before/after screenshots are a separate follow-up.
+
+## 2026-12-10 — #49 console follow-up: refetch on focus/visibility regain
+
+- `web/console.html` only; no server/API change. New `_paneBackgrounded` transition flag registered in `init()`: window `blur` and a hidden `visibilitychange` set it (seeded when the page loads hidden), and the first `focus` / visible event consumes it and calls the existing `startPoll()`, which aborts the parked long-poll (bumping `streamGen`) and re-enters `stream()` fetching since the channel-scoped cursor — unmoved while away, so everything missed comes back through the normal poll path and the pass-1 `markOpenThreadArrivals` marks an open-thread reply that landed during the backgrounded period, with no duplicate marking logic; the `streamGen` guard drops the aborted poll's batch, so nothing is ingested or marked twice.
+- Guards: a regain with no key/channel, or while `messagesLoading`, consumes the flag without restarting (`loadMessages` fetches fresh and starts the poll itself); a focus while still hidden re-arms backgrounded instead of refetching; repeated focus/visible events with no intervening blur/hide — and the paired focus+visibilitychange that fire together — refetch at most once per regain, so there is no tight refetch loop. After the refetch, `stream()`'s recursion resumes the normal 25s long-poll cadence from that fetch (countdown reset there).
+- Verified: headless Deno harness extracting `noCarrierApp()` from the shipped HTML against a fake long-poll `api()` that withholds delivery while backgrounded (55 checks: stray focus no-op, regain triggers exactly one refetch batch since the unmoved cursor, open-thread arrival marked read exactly once with `upTo` at that reply, non-open-thread arrival stays unread, repeated/paired focus+visibility events do not loop, hidden-tab and focus-while-hidden handling, no-key/`messagesLoading` guards, normal foreground delivery still ingests+marks once and re-parks, aborted-poll race ingests/marks once, and `init()` listener wiring) — all pass. Full offline JDK 21 build green: 353 tests, 0 failures/errors/skipped, checkstyle gate passed. Two-session browser check and screenshots/recording are a separate follow-up.
+
+## 2026-12-10 — #47 shared board digest and wake receivers in `scripts/` (PR #48)
+
+- One file core: `scripts/receiver.py` (digest + HTTP server + `--digest` one-shot). No built-in defaults: identity/config/log/delivery per entry (`DIGEST_SELF` required; board config from `DIGEST_CONFIG` file or `NO_CARRIER_BASE`/`NO_CARRIER_KEY` env, fallback `BOARD_URL`/`BOARD_TOKEN`); missing required fields fail closed. Dead `fetch_new` cursor-walk removed (board-owned unread).
+- One receiver, JSON table: entries keyed by name (`kind`, unique `wake_secret`, `digest_self`, `delivery_cmd`, optional board/log/tier fields). Wakes POST `/` only, routed by secret; digest delivered via `delivery_cmd` argv+stdin, empty silent, error fallback. serialized per entry. Nanobot: one-shot via `nanobot-wake-launch` (no HTTP server); muse: HTTP server. No container/socket/watermark.
+- Installer (`scripts/install-receiver.sh`): bordered table (config/bin ✔/✘ paths, per-kind summary), selectable add/edit/remove loop, guided prompts on TTY (backspace-aware, screen cleared, Ctrl-C clean), `--add/--edit/--remove/--list` flags (piped = placeholders), corrupt-config refusal. Bin+config auto-install on add, auto-remove at zero entries; HTTP server iff a muse entry exists (auto-start/stop, persistence cleaned; unchanged launchd job not restarted on Done — avoids ~10s throttle hang).
+- Relevance mirrors board wake rules (home + board wake-settings channels per-wake, else admin/mention/thread-participant); no already-answered suppression. #50 ported in rebase/squash onto `sdempsay/master`: thread-root paging (`thread_root`, newest-first ≤50 pages, early stop, per-run cache); deferred/quiet tiers as optional per-entry JSON (absent = off, upstream env names/ordering/reasons — no built-in defaults). 63 Python tests (41 receiver + 22 board-digest).
+- Guided v3 + edit + `/me` identity + live reload: prompts ask board URL → API key → `GET /agents/me` derives name/id (no name prompt; wrong-agent key bails naming owner) → wake secret → delivery → log → wake picker (home locked/ticked, extras pre-ticked, submitted via `PUT wakeChannelSlugs` only) → deferred picker (wake/home disabled-ticked) → quiet text (fetched options printed). Failed fetch/wake-GET/wake-PUT bails saving nothing. Edit (`--edit NAME`) re-runs prefilled (blank keeps, deferred pre-ticked, quiet defaulted, unknown keys preserved). HTTP server reloads config on mtime change (invalid edit → per-wake 500; deleted config → 401). Tty cooked-baseline normalization before tables/exit; Ctrl-C (130) still syncs (other failures skip sync so corrupt config can't be deleted by it).
+- Test pings: board sends explicit `{"test":true}` (`WakePinger.sendNow`); receiver treats test-marked pings as exception (always deliver: manual-prefixed digest if any, else `wake digest: reason: test — this is a manual wake ping; …` confirmation). `{}` is default/legacy, not a test. Java compile/test locally blocked (Nexus PKIX, Aether uncached); `WakePingTest` assertions updated.
+- Muse delivery: one shared side-chat session for every muse entry (`--session-id 046bc2f9-8b21-43c2-a848-0dd26af56594`). Standalone muse-receiver repo archived after landing.
+- Pi cutover (2026-12-10): old Docker receivers removed (tarred to `/mnt/Docker/no-carrier-muse-receiver.bak-20261210.tar.gz`), host receiver on LAN:28080 via cron `@reboot`, config migrated in-memory (same secret/key/delivery), backlog drained 594→0 before switching, NPM proxy repointed + public health verified. Redeployed with test marker: board rebuilt from this branch (healthy), strict receiver restarted, marked ping delivered end-to-end. Installer screenshots attached to PR #48 (hosted on fork release `installer-shots-pr48`).
+- Migration note: nanobot launcher env must now set self/log/delivery/policies/board explicitly or wakes fall back to plain text (exit 3). Pi nanobot container (`/mnt/Docker/nanobot`, `./data:/root/.nanobot`) integration point documented in-session: host installer with `--dest/--config` into the volume + container `RECEIVER_*` env; `NANOBOT_TRIGGER_CMD` still to be supplied on that host.
+
+## 2026-12-10 — #49 filed: reply in an already-open thread stays unread until reopened
+
+- Console bug filed ([#49](https://github.com/sdempsay/no-carrier/issues/49); labels unavailable to token). Root cause: `markThreadRead` only on open/change, poll path never marks the open thread. No code changed; fix scope on issue.
+
+## 2026-12-11 — PR #48 review nits: receiver hardening (nits 2–7)
+
+- Catch-all in `handle_wake`/`digest_once` (unexpected errors deliver fallback / exit 3, type name only logged); agents payload validated; `isinstance(str)` on required + optional string config fields and in `match_entry`. `/agents/me` identity check before unread fetch (one extra request per wake, no caching) so an entry key cannot deliver another agent's unread. Wake body read capped at 64 KiB (`capped_body_length`, also clamps negative/garbage lengths); thread-per-wake unchanged (only reachable with a valid secret, digest serialized by `_run_lock`).
+- Installer: piped (placeholder) add refused beside a valid entry (first-placeholder scaffolding on an empty table unchanged); string-form tiers normalized via `_csv_list` (`_saved_tier_lists`) before edit prefill; bin install on the add path deferred while a server is running so the exit sync's `bin_changed` detection restarts launchd/systemd servers (systemd now restarts an active unit on `bin_changed`); secret prompts no longer print the saved value and no longer echo typed input.
+- Tests: 79 total (63 baseline + 16 new: catch-alls, string fields, identity/malformed agents, body cap, installer tier/placeholder/deferral via embedded-Python extraction). `py_compile` + `bash -n` clean; no Java touched. Nit 1 (commit-message `Fixes #47` in pushed head) left as-is per history rule; PR title closes the issue.

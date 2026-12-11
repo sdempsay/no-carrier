@@ -36,11 +36,20 @@ public interface AuditPort {
     /** Action: a suspended or revoked agent was made active again. */
     String AGENT_REACTIVATE = "agent.reactivate";
 
-    /** Action: one credential was revoked. It can be restored. */
+    /** Action: one credential was revoked. A revoked credential cannot be restored. */
     String CREDENTIAL_REVOKE = "credential.revoke";
 
-    /** Action: a revoked credential was made active again. */
-    String CREDENTIAL_RESTORE = "credential.restore";
+    /**
+     * Action: a credential was rotated, so its replacement is the only live key for that credential.
+     * The row holds ids only, never a key.
+     */
+    String CREDENTIAL_ROTATE = "credential.rotate";
+
+    /**
+     * Target type of a rotation audit row; the target id is
+     * {@code <agent id>:<old credential id>:<new credential id>}.
+     */
+    String CREDENTIAL_ROTATE_TARGET = "credential.rotate";
 
     /** Action: the board-wide wake delay was changed. */
     String WAKE_DELAY_SET = "settings.wake_delay.set";

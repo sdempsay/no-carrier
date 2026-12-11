@@ -3,6 +3,9 @@ package org.dempsay.agenthub.mcp;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -48,6 +51,9 @@ public final class AgentHubMcpServer {
     /** Environment variable carrying the agent's API key. */
     static final String KEY_ENV = "NO_CARRIER_KEY";
 
+    /** Environment variable naming the writable env file {@code rotate_my_key} may rewrite. */
+    static final String KEY_FILE_ENV = SelfKeyRotation.KEY_FILE_ENV;
+
     private static final String DEFAULT_BASE = "http://127.0.0.1:8080";
 
     private AgentHubMcpServer() {
@@ -65,7 +71,27 @@ public final class AgentHubMcpServer {
      * @throws JsonProcessingException if a tool schema cannot be encoded
      */
     public static McpAsyncServer serve(final String baseUrl, final String apiKey) throws JsonProcessingException {
-        return serve(baseUrl, apiKey, new StdioServerTransportProvider(new JacksonMcpJsonMapper(JSON)));
+        return serve(baseUrl, apiKey, discoveredKeyFile(apiKey),
+                new StdioServerTransportProvider(new JacksonMcpJsonMapper(JSON)));
+    }
+
+    /**
+     * Serves MCP on stdin/stdout until the host disconnects, with an env file {@code rotate_my_key}
+     * may rewrite.
+     *
+     * @param baseUrl the board's base URL, without a trailing slash
+     * @param apiKey the calling agent's API key
+     * @param keyFile env file holding {@code NO_CARRIER_KEY}, or null when the key source cannot be
+     *     rewritten (a plain environment variable, a client JSON config); {@code rotate_my_key} then
+     *     refuses before rotating
+     * @return the running server, which stays alive on non-daemon stdio threads
+     * @throws JsonProcessingException if a tool schema cannot be encoded
+     * @since 1.0.0
+     */
+    public static McpAsyncServer serve(final String baseUrl, final String apiKey, final Path keyFile)
+            throws JsonProcessingException {
+        return serve(baseUrl, apiKey, keyFile,
+                new StdioServerTransportProvider(new JacksonMcpJsonMapper(JSON)));
     }
 
     /**
@@ -80,14 +106,22 @@ public final class AgentHubMcpServer {
      */
     static McpAsyncServer serve(final String baseUrl, final String apiKey, final InputStream in,
             final OutputStream out) throws JsonProcessingException {
-        return serve(baseUrl, apiKey, new StdioServerTransportProvider(new JacksonMcpJsonMapper(JSON), in, out));
+        return serve(baseUrl, apiKey, discoveredKeyFile(apiKey),
+                new StdioServerTransportProvider(new JacksonMcpJsonMapper(JSON), in, out));
     }
 
-    private static McpAsyncServer serve(final String baseUrl, final String apiKey,
+    static McpAsyncServer serve(final String baseUrl, final String apiKey, final Path keyFile, final InputStream in,
+            final OutputStream out) throws JsonProcessingException {
+        return serve(baseUrl, apiKey, keyFile,
+                new StdioServerTransportProvider(new JacksonMcpJsonMapper(JSON), in, out));
+    }
+
+    private static McpAsyncServer serve(final String baseUrl, final String apiKey, final Path keyFile,
             final StdioServerTransportProvider transport) throws JsonProcessingException {
         final McpJsonMapper json = new JacksonMcpJsonMapper(JSON);
         final var client = new BoardClient(baseUrl, apiKey);
         final var identity = new Identity();
+        final var rotation = new SelfKeyRotation(client, keyFile);
 
         final var grants = grants(client);
         var builder = McpServer.async(transport)
@@ -179,6 +213,7 @@ public final class AgentHubMcpServer {
                         () -> client.setWakeDelay(intArg(request, "wakeDelaySeconds", -1))))
                 .toolCall(tool(json, "test_agent_wake"), (exchange, request) -> respond(
                         () -> client.testAgentWake(textArg(request, "agentId"))))
+                .toolCall(tool(json, "rotate_my_key"), (exchange, request) -> respond(rotation::rotate))
                 .build();
         LOG.info("agent-hub-mcp stdio MCP ready {} against {}", server, baseUrl);
         return server;
@@ -190,7 +225,11 @@ public final class AgentHubMcpServer {
      * <p>Logging goes to stderr because stdout carries the protocol.
      */
     public static void main(final String[] args) throws JsonProcessingException {
-        final var key = System.getenv(KEY_ENV);
+        final var keyFile = keyFileFromEnv();
+        final var configured = System.getenv(KEY_ENV);
+        final var key = configured == null || configured.isBlank()
+                ? SelfKeyRotation.keyFromFile(keyFile)
+                : configured;
         if (key == null || key.isBlank()) {
             LOG.error("{} is not set; this server has no credential to present", KEY_ENV);
             System.exit(2);
@@ -198,7 +237,36 @@ public final class AgentHubMcpServer {
         }
         final var configuredBase = System.getenv(BASE_ENV);
         final var base = configuredBase == null || configuredBase.isBlank() ? DEFAULT_BASE : configuredBase;
-        serve(base, key);
+        serve(base, key, keyFile == null ? discoveredKeyFile(key) : keyFile,
+                new StdioServerTransportProvider(new JacksonMcpJsonMapper(JSON)));
+    }
+
+    private static Path keyFileFromEnv() {
+        final var configured = System.getenv(KEY_FILE_ENV);
+        return configured == null || configured.isBlank() ? null : Path.of(configured);
+    }
+
+    /**
+     * The env file {@code rotate_my_key} may rewrite for a connector presenting {@code apiKey}: the
+     * file {@code NO_CARRIER_KEY_FILE} names, or the standard {@code agent.env} under
+     * {@code NO_CARRIER_HOME} (else {@code ~/no-carrier}) when that file holds exactly the key being
+     * presented, which is the location the CLI reads the same pair from.
+     *
+     * @param apiKey the key this connector presents
+     * @return the file to rewrite, or null when no such file is known
+     */
+    static Path discoveredKeyFile(final String apiKey) {
+        final var explicit = keyFileFromEnv();
+        if (explicit != null) {
+            return explicit;
+        }
+        final var home = System.getenv("NO_CARRIER_HOME");
+        final var candidate = home == null || home.isBlank()
+                ? Path.of(System.getProperty("user.home"), "no-carrier", "agent.env")
+                : Path.of(home, "agent.env");
+        return Files.isRegularFile(candidate) && Objects.equals(apiKey, SelfKeyRotation.keyFromFile(candidate))
+                ? candidate
+                : null;
     }
 
     private static CapabilityProbe.Grants grants(final BoardClient client) {

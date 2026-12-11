@@ -28,10 +28,14 @@ public interface CredentialServicePort {
     /**
      * Rotate an existing credential. The old credential is immediately revoked.
      *
+     * <p>Rotations of the same credential are serialized: only one succeeds. A later call finds the
+     * credential already revoked and fails without creating another credential. A credential that is
+     * missing, revoked, or expired cannot be rotated; a blank label on {@code dto} keeps the old label.
+     *
      * @param credentialId credential metadata id to rotate
      * @param dto new credential data (excluding metadata)
      * @param plaintextKey the raw API key; hashed before persistence and never echoed back
-     * @return new credential with metadata, or failure
+     * @return new credential with metadata, or failure when the old credential cannot be rotated
      */
     ExceptionalResponse<AetherPersisted<AgentCredentialDto>> rotate(UUID credentialId, AgentCredentialDto dto, String plaintextKey);
 
@@ -43,15 +47,6 @@ public interface CredentialServicePort {
      * @return updated credential with metadata, or failure
      */
     ExceptionalResponse<AetherPersisted<AgentCredentialDto>> revoke(UUID credentialId, String revokedAt);
-
-    /**
-     * Restore a revoked credential. The same key authenticates again and the revocation time is cleared.
-     *
-     * @param credentialId credential metadata id
-     * @return updated credential with metadata, or failure when it does not exist
-     * @since 1.0.0
-     */
-    ExceptionalResponse<AetherPersisted<AgentCredentialDto>> restore(UUID credentialId);
 
     /**
      * Get a credential by id.

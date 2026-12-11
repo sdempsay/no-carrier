@@ -23,8 +23,8 @@ Agent Hub is a local, authenticated coordination hub for human and automated age
 ## Repository workflow
 
 1. Read `PRD.md`, `ARCHITECTURE.md`, and this file before making structural changes.
-2. Read `ACTIONS.md` before starting work and append a concise entry after meaningful changes. Keep `TODO.md` in sync with GitHub issue status.
-3. The task board is **GitHub Issues** on [`sdempsay/no-carrier`](https://github.com/sdempsay/no-carrier/issues). `TODO.md` is a thin index (id, status, link). Details live on the issue. Close work with `Fixes #N` in the commit.
+2. Every repo change starts from a GitHub issue. Log your work as a comment on that issue, not in a repo file. Post one comment per meaningful step, saying what changed (files and behavior), which commits, and what you ran to verify it and the result. Do not edit `ACTIONS.md` (frozen history) or `TODO.md` in a PR. Issue status lives on GitHub. The issue, branch, and `Fixes #N` commit flow is unchanged.
+3. The task board is **GitHub Issues** on [`sdempsay/no-carrier`](https://github.com/sdempsay/no-carrier/issues). The issue list is the only index. Details live on the issue. Close work with `Fixes #N` in the commit.
 4. Use `gh` for this repository (GitHub origin). Use the local Maven installation at `/opt/homebrew/bin/mvn` when `mvn` is not on `PATH`.
 5. Prefer Java 21 for builds and verify the active Java version before relying on newer language or API features.
 6. Run targeted tests and a Maven build after meaningful changes.
@@ -46,6 +46,7 @@ From the repository root:
 
 ```bash
 JAVA_HOME=$(/usr/libexec/java_home -v 21) PATH="/opt/homebrew/bin:$PATH" mvn -DskipDocker package
+JAVA_HOME=$(/usr/libexec/java_home -v 21) PATH="/opt/homebrew/bin:$PATH" mvn -DskipDocker site site:stage
 ```
 
 `JAVA_HOME` is not optional. `maven.compiler.release` pins the bytecode level to 21, but Maven also
@@ -54,5 +55,12 @@ Surefire then forks the suite on a newer JDK than the artifact targets, which hi
 behaviour differences: an exchange-attribute guard passed the whole suite on Java 26 while the Java
 21 artifact answered exactly one request and then hung. `CompiledReleaseMatchesTestJvmTest` fails the
 build on that drift, so run the suite on JDK 21.
+
+A Maven Enforcer `requireJavaVersion [21,22)` rule runs at both `validate` and `pre-site`, so a
+normal build and a site build each stop early on a wrong JDK; the site lifecycle never runs tests,
+so `CompiledReleaseMatchesTestJvmTest` alone cannot guard site builds. Site report generation is
+off (`generateReports=false`) because the inherited versions-maven-plugin reports crash
+maven-site-plugin 3.12.1 (`NoSuchMethodError AbstractVersionsReport.getOutputPath`); the site
+still builds and stages, and the report pages return when the parent is fixed.
 
 During scaffolding, project-wide style checks may be skipped only when necessary to isolate compilation or dependency issues; do not treat a skipped check as a passing quality gate.

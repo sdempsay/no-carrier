@@ -6,14 +6,23 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -32,11 +41,21 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class HttpAdapter implements AutoCloseable {
     private static final String REQUEST_ID_HEADER = "X-Request-Id";
     private static final String CONTENT_TYPE_JSON = "application/json";
+    private static final Set<String> PROXY_HOP_BY_HOP_HEADERS = Set.of(
+            "connection", "content-length", "expect", "host", "keep-alive", "proxy-authenticate",
+            "proxy-authorization", "te", "trailer", "trailers", "transfer-encoding", "upgrade");
 
     private final HttpServer server;
     private final Gson gson;
     private final ExecutorService executor;
     private final List<Route> routes = new CopyOnWriteArrayList<>();
+    private static final int DEFAULT_PROXY_TIMEOUT_SECONDS = 120;
+    private static final int DEFAULT_PROXY_MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+    private volatile URI apiProxyBase;
+    private volatile HttpClient apiProxyClient;
+    private volatile int apiProxyTimeoutSeconds = DEFAULT_PROXY_TIMEOUT_SECONDS;
+    private volatile int apiProxyMaxBodyBytes = DEFAULT_PROXY_MAX_BODY_BYTES;
 
     /**
      * Per-request state handed to a route handler.
@@ -118,6 +137,64 @@ public final class HttpAdapter implements AutoCloseable {
     }
 
     /**
+     * Forwards unmatched {@code /api/*} requests to the given base URL instead of answering
+     * 404. Registered routes still win, so a proxy board should skip its local API routes
+     * (see {@code ApiRoutes}). A null or blank value disables proxying.
+     *
+     * @param baseUrl upstream base such as {@code https://board.example.com}
+     */
+    public void setApiProxyBaseUrl(final String baseUrl) {
+        setApiProxyBaseUrl(baseUrl, DEFAULT_PROXY_TIMEOUT_SECONDS, DEFAULT_PROXY_MAX_BODY_BYTES);
+    }
+
+    /**
+     * {@link #setApiProxyBaseUrl(String)} with explicit upstream safeguards: a request
+     * timeout (which must exceed the longest upstream long-poll) and a body-size cap
+     * applied to both directions, since proxied bodies are buffered in memory.
+     *
+     * @param baseUrl upstream base such as {@code https://board.example.com}
+     * @param timeoutSeconds upstream request timeout in seconds; non-positive means the default
+     * @param maxBodyBytes largest buffered body in either direction; non-positive means the default
+     */
+    public void setApiProxyBaseUrl(final String baseUrl, final int timeoutSeconds, final int maxBodyBytes) {
+        if (baseUrl == null || baseUrl.isBlank()) {
+            apiProxyBase = null;
+            apiProxyClient = null;
+            return;
+        }
+        var url = baseUrl.trim();
+        while (url.endsWith("/")) {
+            url = url.substring(0, url.length() - 1);
+        }
+        final URI uri;
+        try {
+            uri = URI.create(url);
+        } catch (final IllegalArgumentException e) {
+            throw new IllegalArgumentException("API proxy base URL is not valid: " + baseUrl, e);
+        }
+        final var scheme = uri.getScheme();
+        if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))
+                || uri.getHost() == null) {
+            throw new IllegalArgumentException("API proxy base URL must be an http(s) URL with a host: " + baseUrl);
+        }
+        apiProxyBase = uri;
+        apiProxyTimeoutSeconds = timeoutSeconds > 0 ? timeoutSeconds : DEFAULT_PROXY_TIMEOUT_SECONDS;
+        apiProxyMaxBodyBytes = maxBodyBytes > 0 ? maxBodyBytes : DEFAULT_PROXY_MAX_BODY_BYTES;
+        apiProxyClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(Math.min(10, apiProxyTimeoutSeconds)))
+                .build();
+    }
+
+    /**
+     * The configured API proxy base URL, or null when proxying is disabled.
+     *
+     * @return normalized base URL string
+     */
+    public String apiProxyBaseUrl() {
+        return apiProxyBase == null ? null : apiProxyBase.toString();
+    }
+
+    /**
      * Writes a JSON response. A second write for the same request is ignored.
      *
      * @param context target request context
@@ -147,6 +224,106 @@ public final class HttpAdapter implements AutoCloseable {
         routes.add(new Route(method, split(template), handler));
     }
 
+    /**
+     * Buffered /api proxy: forwards method, path, query, headers (Authorization included) and
+     * body to the configured base, then replays status, headers and body. Bodies are capped
+     * (see {@link #setApiProxyBaseUrl(String, int, int)}) and the upstream call times out so a
+     * hung upstream cannot tie up the proxy forever; the timeout must exceed the longest
+     * upstream long-poll. Any client-supplied forwarded headers are replaced with this
+     * proxy's own observations rather than appended to.
+     */
+    private void handleProxy(final RequestContext context) throws IOException {
+        final var exchange = context.exchange();
+        final var requestUri = exchange.getRequestURI();
+        final var target = apiProxyBase.toString() + requestUri.getRawPath()
+                + (requestUri.getRawQuery() == null ? "" : "?" + requestUri.getRawQuery());
+        final var requestBody = readCapped(exchange.getRequestBody(), apiProxyMaxBodyBytes);
+        if (requestBody == null) {
+            sendError(context, 413, "API_PROXY_PAYLOAD_TOO_LARGE",
+                    "Request body exceeds the proxy limit of " + apiProxyMaxBodyBytes + " bytes",
+                    context.requestId());
+            return;
+        }
+        final var bodiless = exchange.getRequestMethod().equals("GET") || exchange.getRequestMethod().equals("HEAD");
+        final var builder = HttpRequest.newBuilder(URI.create(target))
+                .timeout(Duration.ofSeconds(apiProxyTimeoutSeconds))
+                .method(exchange.getRequestMethod(), bodiless
+                        ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofByteArray(requestBody));
+        exchange.getRequestHeaders().forEach((name, values) -> {
+            final var lower = name.toLowerCase(Locale.ROOT);
+            if (!PROXY_HOP_BY_HOP_HEADERS.contains(lower)
+                    && !lower.equals("x-forwarded-for") && !lower.equals("x-forwarded-proto")) {
+                values.forEach(value -> builder.header(name, value));
+            }
+        });
+        builder.header("X-Forwarded-For", exchange.getRemoteAddress().getAddress().getHostAddress());
+        builder.header("X-Forwarded-Proto", "http");
+        final HttpResponse<InputStream> upstream;
+        try {
+            upstream = apiProxyClient.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+            sendError(context, 502, "API_PROXY_ERROR", "Upstream API request interrupted", context.requestId());
+            return;
+        } catch (final IOException e) {
+            sendError(context, 502, "API_PROXY_ERROR",
+                    "Upstream API unavailable at " + apiProxyBase + ": " + e.getMessage(), context.requestId());
+            return;
+        }
+        final byte[] body;
+        final var upstreamBody = upstream.body();
+        try (upstreamBody) {
+            body = readCapped(upstreamBody, apiProxyMaxBodyBytes);
+        } catch (final IOException e) {
+            sendError(context, 502, "API_PROXY_ERROR",
+                    "Upstream API response could not be read: " + e.getMessage(), context.requestId());
+            return;
+        }
+        if (body == null) {
+            sendError(context, 502, "API_PROXY_ERROR",
+                    "Upstream response exceeds the proxy limit of " + apiProxyMaxBodyBytes + " bytes",
+                    context.requestId());
+            return;
+        }
+        if (!context.response().claim()) {
+            return;
+        }
+        upstream.headers().map().forEach((name, values) -> {
+            final var lower = name.toLowerCase(Locale.ROOT);
+            if (!PROXY_HOP_BY_HOP_HEADERS.contains(lower) && !lower.equals("content-length")) {
+                values.forEach(value -> exchange.getResponseHeaders().add(name, value));
+            }
+        });
+        final var noBody = upstream.statusCode() == 204 || upstream.statusCode() == 304
+                || exchange.getRequestMethod().equals("HEAD");
+        exchange.sendResponseHeaders(upstream.statusCode(), noBody ? -1 : body.length);
+        if (!noBody) {
+            try (final var out = exchange.getResponseBody()) {
+                out.write(body);
+            }
+        }
+    }
+
+    /**
+     * Reads a stream fully, returning null as soon as more than {@code cap} bytes arrive
+     * (the caller then rejects instead of buffering without bound).
+     */
+    private static byte[] readCapped(final InputStream in, final int cap) throws IOException {
+        final var out = new ByteArrayOutputStream();
+        final var buffer = new byte[8192];
+        var total = 0;
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            total += read;
+            if (total > cap) {
+                return null;
+            }
+            out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
+    }
+
     private static String[] split(final String path) {
         final var trimmed = path.startsWith("/") ? path.substring(1) : path;
         return trimmed.isEmpty() ? new String[0] : trimmed.split("/", -1);
@@ -163,7 +340,12 @@ public final class HttpAdapter implements AutoCloseable {
                 final var path = exchange.getRequestURI().getPath();
                 final var match = match(exchange.getRequestMethod(), split(path));
                 if (match == null) {
-                    sendError(new RequestContext(exchange, requestId, Map.of(), response), 404, "NOT_FOUND",
+                    final var context = new RequestContext(exchange, requestId, Map.of(), response);
+                    if (apiProxyBase != null && (path.equals("/api") || path.startsWith("/api/"))) {
+                        handleProxy(context);
+                        return;
+                    }
+                    sendError(context, 404, "NOT_FOUND",
                             "No handler for " + exchange.getRequestMethod() + " " + path, requestId);
                     return;
                 }

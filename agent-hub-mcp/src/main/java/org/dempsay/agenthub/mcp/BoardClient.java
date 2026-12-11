@@ -8,6 +8,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Objects;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -38,7 +39,9 @@ final class BoardClient {
 
     private final HttpClient http;
     private final String baseUrl;
-    private final String apiKey;
+    // Volatile because a successful self-rotation swaps it while other tool calls may be in flight on
+    // the elastic scheduler; the next call must present the replacement key, never the revoked one.
+    private volatile String apiKey;
 
     BoardClient(final String baseUrl, final String apiKey) {
         this(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build(), baseUrl, apiKey);
@@ -58,6 +61,43 @@ final class BoardClient {
      */
     JsonElement whoAmI() throws IOException {
         return get("/api/v1/agents/me");
+    }
+
+    /**
+     * Rotates the credential this client authenticated with.
+     *
+     * <p>The board's answer carries the new plaintext key, so this is the one call whose result must
+     * never be handed to a tool caller or written to a log. {@code SelfKeyRotation} extracts the key,
+     * stores it in the connector's env file, swaps it in here, and returns only non-secret metadata.
+     *
+     * @return the board's rotation answer, including {@code apiKey} on success, or the board's error
+     *     object when the rotation was refused
+     * @throws IOException if the board is unreachable or answers unintelligibly
+     */
+    JsonElement rotateMyKey() throws IOException {
+        return send(HttpRequest.newBuilder(uri("/api/v1/agents/me/credentials/rotate"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{}", StandardCharsets.UTF_8)), true);
+    }
+
+    /**
+     * Presents a replacement key from the next call on. Set only after the board has rotated, so a
+     * refusal never strands this connector on a key the board never issued.
+     *
+     * @param replacementKey the new plaintext key from a successful rotation
+     */
+    void replaceKey(final String replacementKey) {
+        this.apiKey = replacementKey;
+    }
+
+    /**
+     * Whether this client currently presents {@code candidate} as its key, without handing the key out.
+     *
+     * @param candidate a key read from a candidate env file
+     * @return true when it is the key the next board call would present
+     */
+    boolean presentsKey(final String candidate) {
+        return Objects.equals(apiKey, candidate);
     }
 
     /**
@@ -493,6 +533,10 @@ final class BoardClient {
      *         this client cannot read
      */
     private JsonElement send(final HttpRequest.Builder builder) throws IOException {
+        return send(builder, false);
+    }
+
+    private JsonElement send(final HttpRequest.Builder builder, final boolean keepApiKey) throws IOException {
         final var request = builder
                 .header("Authorization", "Bearer " + apiKey)
                 .timeout(TIMEOUT)
@@ -508,41 +552,56 @@ final class BoardClient {
             throw new IOException("the board answered " + response.statusCode() + ": " + stripSecretText(response.body()));
         }
         try {
-            return stripSecrets(JsonParser.parseString(response.body()));
+            return stripSecrets(JsonParser.parseString(response.body()), keepApiKey);
         } catch (final JsonParseException e) {
             throw new IOException("the board's answer was not JSON", e);
         }
     }
 
     /**
-     * Drops {@code wakeKey} from a JSON value before it is handed to a tool result.
+     * Drops {@code wakeKey} and, unless {@code keepApiKey} is set for the one rotation call that must
+     * read the new key, {@code apiKey} from a JSON value before it is handed to a tool result.
      *
      * @param value board answer
+     * @param keepApiKey true only for the self-rotation answer, whose key the caller extracts at once
      * @return the same value, with secrets removed
      */
-    private static JsonElement stripSecrets(final JsonElement value) {
+    private static JsonElement stripSecrets(final JsonElement value, final boolean keepApiKey) {
         if (value == null || value.isJsonNull()) {
             return value;
         }
         if (value.isJsonObject()) {
             final var object = value.getAsJsonObject();
             object.remove("wakeKey");
+            if (!keepApiKey) {
+                object.remove("apiKey");
+            }
             for (final var entry : object.entrySet()) {
-                stripSecrets(entry.getValue());
+                stripSecrets(entry.getValue(), keepApiKey);
             }
         } else if (value.isJsonArray()) {
             for (final var item : value.getAsJsonArray()) {
-                stripSecrets(item);
+                stripSecrets(item, keepApiKey);
             }
         }
         return value;
+    }
+
+    private static JsonElement stripSecrets(final JsonElement value) {
+        return stripSecrets(value, false);
     }
 
     private static String stripSecretText(final String body) {
         if (body == null || body.isBlank()) {
             return "";
         }
-        return stripSecrets(JsonParser.parseString(body)).toString();
+        try {
+            final var stripped = stripSecrets(JsonParser.parseString(body));
+            return stripped == null ? "" : stripped.toString();
+        } catch (final JsonParseException | IllegalStateException | ClassCastException e) {
+            // An unparseable error body is dropped rather than risk echoing a secret in an exception.
+            return "";
+        }
     }
 
     private URI uri(final String path) {

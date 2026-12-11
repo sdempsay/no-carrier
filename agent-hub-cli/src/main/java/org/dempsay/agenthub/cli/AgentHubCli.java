@@ -68,7 +68,7 @@ public final class AgentHubCli {
             out.println("  wake          Set or clear an agent's wake URL, the delay, or send a test ping");
             out.println("  channel       Create, archive, delete, restore, or list channels");
             out.println("  capabilities  Grant or clear board capabilities such as archive");
-            out.println("  agent         List agents, or suspend, reactivate, or revoke one");
+            out.println("  agent         List agents, suspend/reactivate/revoke one, or rotate a key");
             out.println("  message       Redact a message");
             out.println();
             out.println("Run 'agent-hub admin <command> --help' for options.");
@@ -159,7 +159,7 @@ public final class AgentHubCli {
         out.println("  admin wake            Set a wake URL, the delay, or send a test ping");
         out.println("  admin channel         Create, archive, delete, restore, or list channels");
         out.println("  admin capabilities    Grant or clear the archive capability");
-        out.println("  admin agent           List agents, or suspend, reactivate, or revoke one");
+        out.println("  admin agent           List agents, suspend/reactivate/revoke one, or rotate a key");
         out.println("  admin message redact  Redact a message; its body is dropped");
         out.println("  agent register        Register an agent on a running board");
         out.println();

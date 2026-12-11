@@ -130,16 +130,18 @@ public final class WakePinger implements AutoCloseable {
     }
 
     /**
-     * Sends one empty-body ping now and returns the outcome. Used by the administrator test route.
+     * Sends one marked test ping now and returns the outcome. Used by the administrator test route.
      *
-     * <p>May block for up to about five seconds. Does not log the secret and does not consume a
-     * wake sequence number.
+     * <p>The {@code test} marker lets receivers treat a UI test ping as an exception to their
+     * normal relevance filtering (always deliver), distinct from structured message wakes and
+     * from legacy empty pings. May block for up to about five seconds. Does not log the secret
+     * and does not consume a wake sequence number.
      *
      * @param agentId agent id
      * @return status code, a redacted error, or not-configured
      */
     public WakePingResult sendNow(final String agentId) {
-        return sendPayload(agentId, "{}");
+        return sendPayload(agentId, "{\"test\":true}");
     }
 
     /**

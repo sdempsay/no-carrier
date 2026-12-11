@@ -132,4 +132,62 @@
       </snapshots>
     </repository>
   </repositories>
+
+  <build>
+    <plugins>
+      <!--
+        The dempsay-parent versions-maven-plugin reports crash maven-site-plugin 3.12.1
+        (NoSuchMethodError AbstractVersionsReport.getOutputPath), and dempsay-felix-parent
+        only disables them for itself with <inherited>false</inherited>. Disable report
+        generation here too so the site build passes; the site still generates its basic
+        pages and stages. Refs #35.
+      -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-site-plugin</artifactId>
+        <configuration>
+          <generateReports>false</generateReports>
+        </configuration>
+      </plugin>
+      <!--
+        The site lifecycle never runs tests, so CompiledReleaseMatchesTestJvmTest cannot
+        guard site builds. Stop a normal build (validate) and a site build (pre-site)
+        early when the JVM is not JDK 21. Refs #35.
+      -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-enforcer-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>enforce-java-version</id>
+            <phase>validate</phase>
+            <goals>
+              <goal>enforce</goal>
+            </goals>
+            <configuration>
+              <rules>
+                <requireJavaVersion>
+                  <version>[21,22)</version>
+                </requireJavaVersion>
+              </rules>
+            </configuration>
+          </execution>
+          <execution>
+            <id>enforce-java-version-pre-site</id>
+            <phase>pre-site</phase>
+            <goals>
+              <goal>enforce</goal>
+            </goals>
+            <configuration>
+              <rules>
+                <requireJavaVersion>
+                  <version>[21,22)</version>
+                </requireJavaVersion>
+              </rules>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
 </project>

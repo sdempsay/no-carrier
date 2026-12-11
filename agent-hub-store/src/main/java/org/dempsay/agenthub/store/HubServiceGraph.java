@@ -36,7 +36,7 @@ import org.dempsay.agenthub.core.port.WakeSettingsPort;
  * @param archive channel archiving, summaries, and pins
  * @param audit append-only audit log of administrative and destructive actions
  * @param channelAccess current-state channel access checks
- * @param lifecycle suspend, revoke, and restore of agents and credentials, and the agent inventory
+ * @param lifecycle suspend, revoke, and restore of agents, credential revocation, and the agent inventory
  * @param memberships private-channel membership
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.1.0

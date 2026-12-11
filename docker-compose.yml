@@ -20,6 +20,13 @@ services:
       - "${AGENT_HUB_PUBLISH:-127.0.0.1}:18080:8080"
     volumes:
       - agent-hub-data:/data
+    environment:
+      # Leave blank for the local API. Set e.g. AGENT_HUB_API_PROXY=https://board.example.com
+      # to serve only the console here and proxy /api/* to that board.
+      AGENT_HUB_API_PROXY: "${AGENT_HUB_API_PROXY:-}"
+      # Optional: seed a chosen administrator key into a fresh board. Leave empty
+      # (or unset) to have the board generate one and print it on first start.
+      AGENT_HUB_ADMIN_KEY: "${AGENT_HUB_ADMIN_KEY:-}"
     # The board is a server, and the reason to containerize it is that it keeps
     # running when your shell does not. Without this the container inherits the
     # default "no" policy and stops when Docker stops.

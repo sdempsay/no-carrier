@@ -1,27 +1,27 @@
 #!/usr/bin/env bash
 # Install or upgrade the no-carrier MCP client jar on a host. Safe to re-run.
+# The jar comes from the running board, which serves it at /agent-hub-mcp.jar.
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/sdempsay/no-carrier/master/scripts/install-mcp.sh | bash
+#   NO_CARRIER_BASE=http://localhost:8080 bash scripts/install-mcp.sh
 # Options (env vars):
-#   NO_CARRIER_VERSION  release tag to install, e.g. v1.1.0 (default: latest release)
+#   NO_CARRIER_BASE     board base URL (default: http://localhost:8080)
 #   MCP_DIR             host folder mounted at the AGENT_HUB_MCP_JAR location (default: /srv/no-carrier/mcp)
-#   MCP_URL             full download URL, to override GitHub Releases (e.g. a private location)
+#   MCP_URL             full download URL; overrides the board (e.g. a GitHub release asset or a private location)
 #   MCP_SHA256          expected sha256 of the jar; install aborts on mismatch
 #   MCP_OWNER           uid:gid that should own the jar (default: 10001:10001, the container user)
 set -euo pipefail
 
 main() {
-  local version="${NO_CARRIER_VERSION:-latest}"
   local dir="${MCP_DIR:-/srv/no-carrier/mcp}"
   local owner="${MCP_OWNER:-10001:10001}"
   local asset="agent-hub-mcp.jar"
+  local board="${NO_CARRIER_BASE:-http://localhost:8080}"
   local url
   if [[ -n "${MCP_URL:-}" ]]; then
     url="$MCP_URL"
-  elif [[ "$version" == "latest" ]]; then
-    url="https://github.com/sdempsay/no-carrier/releases/latest/download/${asset}"
   else
-    url="https://github.com/sdempsay/no-carrier/releases/download/${version}/${asset}"
+    # The board serves its own MCP jar at /agent-hub-mcp.jar, with no login.
+    url="${board%/}/${asset}"
   fi
 
   local sudo=""
@@ -30,7 +30,11 @@ main() {
   $sudo mkdir -p "$dir"
   local tmp
   tmp="$(mktemp)"
-  trap 'rm -f "$tmp"' EXIT
+  # Remember $tmp now: it is local, and main() has returned by the time an EXIT
+  # trap runs, so 'rm -f "$tmp"' would fail under set -u and exit 1 after a
+  # successful install.
+  __install_mcp_tmp="$tmp"
+  trap 'rm -f "$__install_mcp_tmp"' EXIT
 
   echo "Downloading $url"
   curl -fSL --retry 3 -o "$tmp" "$url"

@@ -9,7 +9,7 @@ import org.dempsay.agenthub.api.model.AgentDto;
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
 
 /**
- * Administrator operations that suspend, revoke, and restore agents and credentials, and the inventory
+ * Administrator operations that suspend, revoke, and restore agents, revoke credentials, and the inventory
  * that shows their state.
  *
  * <p>Every change is soft. Nothing is deleted, the agent keeps its id and its history, and a
@@ -40,16 +40,37 @@ public interface AgentLifecyclePort {
     Outcome<AetherPersisted<AgentDto>> setAgentState(UUID agentId, String lifecycleState);
 
     /**
-     * Revokes a credential, or restores a revoked one.
+     * Revokes a credential. A credential that is not active can never be made active again: a revoked
+     * (for example rotated-away) key stays revoked, so an agent never has more than one live key.
      *
      * @param agentId agent that must own the credential
      * @param credentialId credential metadata id
      * @param state {@code revoked} or {@code active}
      * @return the updated credential; {@code VALIDATION} for any other target; {@code NOT_FOUND} when the
      *     credential does not exist or belongs to another agent; {@code CONFLICT} when it is already in that
-     *     state, is not restorable, or is the last active credential of the last active administrator
+     *     state, cannot be restored, or is the last active credential of the last active administrator
      */
     Outcome<AetherPersisted<AgentCredentialDto>> setCredentialState(UUID agentId, UUID credentialId, String state);
+
+    /**
+     * Rotates one active credential: creates a replacement credential for the same agent and revokes
+     * the old one in the same operation, so the old key fails authentication on the very next request.
+     *
+     * <p>The check and the rotation run under one lock, so concurrent rotations of the same credential
+     * produce exactly one success; the rest find the old credential revoked. The replacement keeps the
+     * old credential's expiry, and its label unless {@code label} names a new one.
+     *
+     * @param agentId agent that must own the credential
+     * @param credentialId credential metadata id to rotate
+     * @param label label for the replacement credential, or null or blank to keep the old label
+     * @param plaintextKey the raw replacement API key; hashed before persistence and never echoed back
+     * @return the new credential; {@code NOT_FOUND} when the credential does not exist or belongs to
+     *     another agent; {@code CONFLICT} when it is not active (already revoked or expired);
+     *     {@code VALIDATION} for a blank key or an over-long label; {@code INTERNAL} when the store fails
+     * @since 1.0.0
+     */
+    Outcome<AetherPersisted<AgentCredentialDto>> rotateCredential(UUID agentId, UUID credentialId, String label,
+            String plaintextKey);
 
     /**
      * Lists every agent in any state with its roles, credentials, and server-recorded last seen time.

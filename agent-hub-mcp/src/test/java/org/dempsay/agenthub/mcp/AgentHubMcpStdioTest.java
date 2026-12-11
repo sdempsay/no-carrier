@@ -10,6 +10,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.nio.file.Files;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -109,6 +110,51 @@ class AgentHubMcpStdioTest {
             }
         }
         assertEquals(Set.of(2, 3, 4), ids);
+    }
+
+    @Test
+    @Timeout(20)
+    void rotateMyKeyReturnsOnlyMetadataAndTheNextCallUsesTheNewKey(@TempDir final Path keyDir) throws Exception {
+        final var key = createAgent("stdio-rotator");
+        final var envFile = keyDir.resolve("bob.env");
+        Files.writeString(envFile, "NO_CARRIER_KEY=" + key + "\n");
+
+        final var clientWrites = new PipedOutputStream();
+        final var serverWrites = new PipedOutputStream();
+        final var serverReads = connect(clientWrites);
+        final var clientReads = connect(serverWrites);
+        final var started = ExceptionalSupplier.of(() -> AgentHubMcpServer.serve(baseUrl, key, envFile,
+                serverReads, serverWrites)).execute();
+        assertTrue(started.wasNoError());
+        mcp = started.response();
+
+        final var reader = new BufferedReader(new InputStreamReader(clientReads, StandardCharsets.UTF_8));
+        write(clientWrites,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{"
+                        + "\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},"
+                        + "\"clientInfo\":{\"name\":\"stdio-test\",\"version\":\"1.0\"}}}");
+        assertEquals(1, parse(read(reader)).get("id").getAsInt());
+        write(clientWrites, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+
+        write(clientWrites, toolCall(2, "rotate_my_key", "{}"));
+        final var rotatedResponse = parse(read(reader));
+        final var rotatedText = rotatedResponse.toString();
+        assertFalse(rotatedText.contains("error"), rotatedText);
+        final var toolText = rotatedText.replace("\\\"", "\"");
+        assertTrue(toolText.contains("\"rotated\":true"), rotatedText);
+        assertTrue(toolText.contains("\"persisted\":true"), rotatedText);
+        assertFalse(rotatedText.contains(key), "the old key is not in the tool result");
+
+        final var rewritten = Files.readString(envFile);
+        final var newKey = rewritten.substring("NO_CARRIER_KEY=".length()).trim();
+        assertFalse(newKey.equals(key));
+        assertFalse(rotatedText.contains(newKey), "the new key is not in the tool result");
+        assertFalse(rotatedText.contains("apiKey"), "not even the field name");
+
+        write(clientWrites, toolCall(3, "whoami", "{}"));
+        final var whoami = parse(read(reader));
+        assertTrue(whoami.toString().contains("stdio-rotator"),
+                "the next call succeeds with the new key: " + whoami);
     }
 
     private static PipedInputStream connect(final PipedOutputStream source) {

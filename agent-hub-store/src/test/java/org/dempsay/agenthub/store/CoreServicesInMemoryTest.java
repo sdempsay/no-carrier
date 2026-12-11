@@ -158,6 +158,40 @@ class CoreServicesInMemoryTest {
     }
 
     @Test
+    void rotatingARevokedCredentialFailsAndCreatesNoReplacement() {
+        final var agentId = newAgentId(agent("test-bot"));
+        final var original = credentialService.create(UUID.fromString(agentId), credential("first"), KEY).response();
+        assertTrue(credentialService.revoke(UUID.fromString(original.metadata().id()), null).wasNoError());
+
+        final var rotated = credentialService.rotate(UUID.fromString(original.metadata().id()), credential("second"),
+                ROTATED_KEY);
+        assertTrue(rotated.wasError(), "a revoked credential cannot be rotated");
+        assertEquals(1, credentialService.list().response().size(), "no replacement was created");
+        assertFalse(auth.authenticate(KEY).wasNoError());
+        assertFalse(auth.authenticate(ROTATED_KEY).wasNoError());
+    }
+
+    @Test
+    void rotatingTheSameCredentialTwiceOnlyTheFirstSucceeds() {
+        final var agentId = newAgentId(agent("test-bot"));
+        final var original = credentialService.create(UUID.fromString(agentId), credential("first"), KEY).response();
+        assertTrue(auth.authenticate(KEY).wasNoError(), "warms the authentication cache");
+
+        assertEquals("first", credentialService
+                .rotate(UUID.fromString(original.metadata().id()), credential(""), ROTATED_KEY).response()
+                .resource().label(), "a blank label keeps the old one");
+        assertFalse(auth.authenticate(KEY).wasNoError(), "a cached key must not outlive its rotation");
+        assertTrue(auth.authenticate(ROTATED_KEY).wasNoError());
+
+        final var again = credentialService.rotate(UUID.fromString(original.metadata().id()), credential("third"),
+                "third-key-value");
+        assertTrue(again.wasError(), "the old credential is already revoked");
+        assertFalse(auth.authenticate("third-key-value").wasNoError());
+        assertTrue(auth.authenticate(ROTATED_KEY).wasNoError());
+        assertEquals(2, credentialService.list().response().size());
+    }
+
+    @Test
     void credentialRevokeBlocksAuthentication() {
         final var agentId = newAgentId(agent("test-bot"));
         final var created = credentialService.create(UUID.fromString(agentId), credential("doomed"), KEY).response();

@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Nanobot wake launcher: run the shared digest one-shot, trigger with its output.
+
+Installed by install-receiver.sh alongside no-carrier-receiver.py (same
+directory; the one shared bin serves muse and nanobot entries alike).
+Point nanobot's wake hook at this script: nanobot's own listener receives
+the board wake and invokes this launcher, which execs
+`no-carrier-receiver.py --digest --entry <entry>` (the in-process digest
+core, no HTTP server involved) and then delivers the result by running
+$NANOBOT_TRIGGER_CMD (argv template with {text}, also fed on stdin).
+
+Contract (same as the old digest script):
+  digest empty          -> exit 0, stay silent (no trigger)
+  digest text           -> trigger with the digest, exit 0
+  digest error (exit 3) -> trigger with the fallback text, exit 0
+
+Env: RECEIVER_ENTRY (default "nanobot"), RECEIVER_CONFIG (default
+~/.config/no-carrier/receivers.json), RECEIVER_BIN (default
+no-carrier-receiver.py next to this script), NANOBOT_TRIGGER_CMD (required
+to actually trigger;
+without it the text is printed to stdout for the caller to consume),
+NANOBOT_FALLBACK_TEXT (default "no-carrier wake: check the board").
+"""
+import os
+import shlex
+import subprocess
+import sys
+
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    receiver = os.environ.get("RECEIVER_BIN") or os.path.join(here, "no-carrier-receiver.py")
+    entry = os.environ.get("RECEIVER_ENTRY", "nanobot")
+    env = dict(os.environ)
+    env.setdefault("RECEIVER_ENTRY", entry)
+    proc = subprocess.run([sys.executable, receiver, "--digest", "--entry", entry],
+                          capture_output=True, text=True, env=env)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    if proc.returncode == 0 and not proc.stdout.strip():
+        return 0
+    if proc.returncode == 0:
+        text = proc.stdout.strip()
+    else:
+        text = os.environ.get("NANOBOT_FALLBACK_TEXT", "no-carrier wake: check the board")
+    template = os.environ.get("NANOBOT_TRIGGER_CMD", "")
+    if not template:
+        print(text)
+        return 0
+    try:
+        argv = [tok.replace("{text}", text) for tok in shlex.split(template)]
+    except ValueError:
+        print("NANOBOT_TRIGGER_CMD is malformed", file=sys.stderr)
+        return 1
+    if not argv:
+        print(text)
+        return 0
+    return subprocess.run(argv, input=text, text=True).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

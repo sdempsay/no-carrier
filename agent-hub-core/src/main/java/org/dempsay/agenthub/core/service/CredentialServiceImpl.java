@@ -22,6 +22,7 @@ import org.dempsay.utils.exceptional.api.ExceptionalResponse;
 public class CredentialServiceImpl implements CredentialServicePort {
     private final AgentCredentialDtoStore store;
     private final CredentialHashPort hashPort;
+    private final Object rotateLock = new Object();
 
     public CredentialServiceImpl(final AgentCredentialDtoStore store, final CredentialHashPort hashPort) {
         this.store = store;
@@ -56,36 +57,52 @@ public class CredentialServiceImpl implements CredentialServicePort {
     @Override
     public ExceptionalResponse<AetherPersisted<AgentCredentialDto>> rotate(final UUID credentialId, final AgentCredentialDto dto,
             final String plaintextKey) {
-        final var old = store.read(e -> { }, AetherPrincipal.system(), credentialId.toString());
-        if (old.wasError()) {
+        if (credentialId == null || dto == null || plaintextKey == null || plaintextKey.isBlank()) {
             return ExceptionalResponse.failure();
         }
-
+        // Hashing touches no store, so it stays outside the lock. The state check, the create, and
+        // the revocation of the old credential run under one lock: a concurrent rotation of the same
+        // credential waits, then finds the old credential revoked and fails without minting a second
+        // replacement, so exactly one rotation succeeds.
         final var hashedKey = hashPort.hash(plaintextKey);
         if (hashedKey.wasError()) {
             return ExceptionalResponse.failure();
         }
+        synchronized (rotateLock) {
+            final var old = store.read(e -> { }, AetherPrincipal.system(), credentialId.toString());
+            if (old.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            final var oldCredential = old.response().resource();
+            if (!"active".equals(oldCredential.state())) {
+                return ExceptionalResponse.failure();
+            }
 
-        final var oldCredential = old.response().resource();
-        final var newCredential = new AgentCredentialDto(
-                oldCredential.agentId(),
-                hashedKey.response(),
-                dto.label(),
-                null,
-                dto.expiresAt(),
-                null,
-                "active");
+            final var label = dto.label() == null || dto.label().isBlank() ? oldCredential.label() : dto.label();
+            final var newCredential = new AgentCredentialDto(
+                    oldCredential.agentId(),
+                    hashedKey.response(),
+                    label,
+                    null,
+                    dto.expiresAt(),
+                    null,
+                    "active");
 
-        final var created = store.create(e -> { }, AetherPrincipal.system(), newCredential);
-        if (created.wasError()) {
-            return ExceptionalResponse.failure();
+            final var created = store.create(e -> { }, AetherPrincipal.system(), newCredential);
+            if (created.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+
+            if (revokePersisted(credentialId, old.response(), Instant.now().toString()).wasError()) {
+                // The old credential is still the valid one, so withdraw the replacement just made
+                // rather than leave two live keys behind a failed rotation.
+                revokePersisted(UUID.fromString(created.response().metadata().id()), created.response(),
+                        Instant.now().toString());
+                return ExceptionalResponse.failure();
+            }
+
+            return ExceptionalResponse.success(created.response());
         }
-
-        if (revokePersisted(credentialId, old.response(), Instant.now().toString()).wasError()) {
-            return ExceptionalResponse.failure();
-        }
-
-        return ExceptionalResponse.success(created.response());
     }
 
     @Override
@@ -97,30 +114,6 @@ public class CredentialServiceImpl implements CredentialServicePort {
 
         final var at = revokedAt == null || revokedAt.isBlank() ? Instant.now().toString() : revokedAt;
         return revokePersisted(credentialId, existing.response(), at);
-    }
-
-    @Override
-    public ExceptionalResponse<AetherPersisted<AgentCredentialDto>> restore(final UUID credentialId) {
-        final var existing = store.read(e -> { }, AetherPrincipal.system(), credentialId.toString());
-        if (existing.wasError()) {
-            return ExceptionalResponse.failure();
-        }
-        final var current = existing.response().resource();
-        final var restored = new AgentCredentialDto(
-                current.agentId(),
-                current.keyHash(),
-                current.label(),
-                current.lastUsedAt(),
-                current.expiresAt(),
-                null,
-                "active");
-        final var response = store.update(e -> { }, AetherPrincipal.system(), credentialId.toString(),
-                restored, existing.response().metadata().version(), UpdateOptions.defaults());
-        if (response.wasNoError()) {
-            return ExceptionalResponse.success(response.response());
-        } else {
-            return ExceptionalResponse.failure();
-        }
     }
 
     @Override

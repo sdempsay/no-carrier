@@ -109,6 +109,39 @@ class ChannelMemberApiTest {
     }
 
     @Test
+    void channelListShowsAccessiblePrivateChannelsToAdministratorsAndMembersOnly() {
+        final var alice = register("alice");
+        final var bob = register("bob");
+        createChannel("general", "public");
+        createChannel("vault", "private");
+        createChannel("annex", "private");
+        assertEquals(201, put("/api/v1/channels/vault/members/" + alice.id(), "{\"role\":\"member\"}", adminKey)
+                .statusCode());
+
+        assertEquals(List.of("general"), slugs(array(get("/api/v1/channels", bob.key()))),
+                "a non-member non-administrator sees public channels only");
+        final var memberSlugs = slugs(array(get("/api/v1/channels", alice.key())));
+        assertTrue(memberSlugs.contains("general") && memberSlugs.contains("vault"),
+                "a member sees their private channel");
+        assertFalse(memberSlugs.contains("annex"), "membership is per channel");
+        final var adminSlugs = slugs(array(get("/api/v1/channels", adminKey)));
+        assertTrue(adminSlugs.containsAll(List.of("general", "vault", "annex")),
+                "an administrator sees private channels too");
+
+        assertEquals(200, delete("/api/v1/channels/vault/members/" + alice.id(), adminKey).statusCode());
+        assertFalse(slugs(array(get("/api/v1/channels", alice.key()))).contains("vault"),
+                "removal drops the private channel from the next list");
+
+        createChannel("oldvault", "private");
+        assertEquals(200, post("/api/v1/channels/oldvault/archive", "", adminKey).statusCode());
+        assertFalse(slugs(array(get("/api/v1/channels", adminKey))).contains("oldvault"),
+                "an archived private channel stays out of the default list");
+        assertTrue(slugs(array(get("/api/v1/channels?includeArchived=true", adminKey))).contains("oldvault"),
+                "an administrator listing archived channels still sees it");
+        assertEquals(403, get("/api/v1/channels?includeArchived=true", alice.key()).statusCode());
+    }
+
+    @Test
     void removalTakesAwayReadPostUnreadAndAParkedLongPollOnTheNextRequest() {
         final var alice = register("alice");
         createChannel("vault", "private");
@@ -308,6 +341,12 @@ class ChannelMemberApiTest {
             pause(50);
         }
         return wakeBodies.size();
+    }
+
+    private static List<String> slugs(final JsonArray channels) {
+        final var slugs = new ArrayList<String>();
+        channels.forEach((final var channel) -> slugs.add(channel.getAsJsonObject().get("slug").getAsString()));
+        return slugs;
     }
 
     private JsonArray members(final String path, final String key) {

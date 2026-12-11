@@ -35,8 +35,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Suspend, revoke, and restore of agents and credentials, the last-administrator guard, the inventory, and the
- * server-recorded last seen time.
+ * Suspend, revoke, and restore of agents, credential revocation (a revoked credential cannot be restored),
+ * the last-administrator guard, the inventory, and the server-recorded last seen time.
  *
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  */
@@ -129,7 +129,7 @@ class AgentLifecycleTest {
     }
 
     @Test
-    void aCredentialIsRevokedAndRestoredWithoutTouchingTheAgent() {
+    void aCredentialIsRevokedWithoutTouchingTheAgentAndCannotBeRestored() {
         final var alice = newAgent("alice", "alice-key");
         final var aliceId = UUID.fromString(alice);
         final var credentialId = UUID.fromString(credentialIds(alice).get(0));
@@ -142,9 +142,26 @@ class AgentLifecycleTest {
         assertEquals("active", agents.get(aliceId).response().resource().lifecycleState());
 
         final var restored = lifecycle.setCredentialState(aliceId, credentialId, "active");
-        assertEquals("active", restored.value().resource().state());
-        assertNull(restored.value().resource().revokedAt());
-        assertTrue(auth.authenticate("alice-key").wasNoError(), "the same key works again");
+        assertEquals("CONFLICT", restored.code());
+        assertTrue(restored.message().contains("cannot be restored"), restored.message());
+        assertTrue(auth.authenticate("alice-key").wasError(), "a revoked key never comes back");
+        assertEquals(List.of("revoked"), credentialStates(alice));
+    }
+
+    @Test
+    void aRotatedAwayCredentialCannotBeRestoredAndExactlyOneKeyStaysActive() {
+        final var alice = newAgent("alice", "alice-key");
+        final var aliceId = UUID.fromString(alice);
+        final var oldCredential = UUID.fromString(credentialIds(alice).get(0));
+        assertTrue(lifecycle.rotateCredential(aliceId, oldCredential, null, "alice-new-key").succeeded());
+
+        final var restored = lifecycle.setCredentialState(aliceId, oldCredential, "active");
+        assertEquals("CONFLICT", restored.code());
+        assertTrue(restored.message().contains("cannot be restored"), restored.message());
+        assertTrue(auth.authenticate("alice-key").wasError(), "the rotated-away key stays dead");
+        assertTrue(auth.authenticate("alice-new-key").wasNoError(), "the replacement stays the only live key");
+        assertEquals(1, credentialStates(alice).stream().filter("active"::equals).count(),
+                "exactly one active credential");
     }
 
     @Test
@@ -172,9 +189,11 @@ class AgentLifecycleTest {
         assertEquals("NOT_FOUND", lifecycle.setCredentialState(UUID.fromString(bob), aliceCredential, "revoked")
                 .code(), "a credential is addressed through its own agent");
         assertEquals("CONFLICT", lifecycle.setCredentialState(aliceId, aliceCredential, "active").code(),
-                "only a revoked credential can be restored");
+                "already active");
         assertTrue(lifecycle.setCredentialState(aliceId, aliceCredential, "revoked").succeeded());
         assertEquals("CONFLICT", lifecycle.setCredentialState(aliceId, aliceCredential, "revoked").code());
+        assertEquals("CONFLICT", lifecycle.setCredentialState(aliceId, aliceCredential, "active").code(),
+                "a revoked credential cannot be restored");
     }
 
     @Test
@@ -188,9 +207,10 @@ class AgentLifecycleTest {
         assertEquals("CONFLICT", lifecycle.setCredentialState(adminId, second, "revoked").code());
         assertTrue(auth.authenticate("admin-key-2").wasNoError());
 
-        assertTrue(lifecycle.setCredentialState(adminId, first, "active").succeeded());
-        assertTrue(lifecycle.setCredentialState(adminId, second, "revoked").succeeded());
-        assertEquals("CONFLICT", lifecycle.setCredentialState(adminId, first, "revoked").code());
+        assertEquals("CONFLICT", lifecycle.setCredentialState(adminId, first, "active").code(),
+                "a revoked credential cannot be restored, so the first key stays revoked");
+        assertEquals("CONFLICT", lifecycle.setCredentialState(adminId, second, "revoked").code(),
+                "the remaining credential is still the last active administrator credential");
     }
 
     @Test
@@ -206,6 +226,73 @@ class AgentLifecycleTest {
 
         assertTrue(lifecycle.setAgentState(UUID.fromString(second), "active").succeeded());
         assertTrue(lifecycle.setCredentialState(firstId, firstCredential, "revoked").succeeded());
+    }
+
+    @Test
+    void rotationReplacesTheKeyAndRevokesTheOldOneAtOnce() {
+        final var alice = newAgent("alice", "alice-key");
+        final var aliceId = UUID.fromString(alice);
+        final var oldCredential = UUID.fromString(credentialIds(alice).get(0));
+        assertTrue(auth.authenticate("alice-key").wasNoError(), "warms the authentication cache");
+
+        final var rotated = lifecycle.rotateCredential(aliceId, oldCredential, null, "alice-new-key");
+        assertTrue(rotated.succeeded(), rotated.message());
+        assertNotNull(rotated.value());
+        final var replacement = rotated.value();
+        assertEquals("active", replacement.resource().state());
+        assertEquals("key-alice-key", replacement.resource().label(), "a null label keeps the old one");
+        assertFalse(replacement.metadata().id().equals(oldCredential.toString()));
+
+        assertTrue(auth.authenticate("alice-key").wasError(), "a cached key must not outlive its rotation");
+        assertTrue(auth.authenticate("alice-new-key").wasNoError());
+        assertEquals(List.of("active", "revoked"), credentialStates(alice).stream().sorted().toList());
+
+        assertEquals("CONFLICT", lifecycle.rotateCredential(aliceId, oldCredential, null, "alice-third-key").code(),
+                "the old credential is already revoked");
+        assertTrue(auth.authenticate("alice-new-key").wasNoError());
+
+        final var relabelled = lifecycle.rotateCredential(aliceId, UUID.fromString(replacement.metadata().id()),
+                "second-key", "alice-third-key");
+        assertTrue(relabelled.succeeded(), relabelled.message());
+        assertEquals("second-key", relabelled.value().resource().label());
+        assertTrue(auth.authenticate("alice-new-key").wasError());
+        assertTrue(auth.authenticate("alice-third-key").wasNoError());
+    }
+
+    @Test
+    void rotationRefusesMismatchRevokedAndBlankKeys() {
+        final var alice = newAgent("alice", "alice-key");
+        final var bob = newAgent("bob", "bob-key");
+        final var aliceId = UUID.fromString(alice);
+        final var aliceCredential = UUID.fromString(credentialIds(alice).get(0));
+
+        assertEquals("NOT_FOUND", lifecycle.rotateCredential(UUID.fromString(bob), aliceCredential, null, "x-key")
+                .code(), "a credential is addressed through its own agent");
+        assertEquals("NOT_FOUND", lifecycle.rotateCredential(aliceId, UUID.randomUUID(), null, "x-key").code());
+        assertEquals("VALIDATION", lifecycle.rotateCredential(aliceId, aliceCredential, null, " ").code());
+        assertEquals("VALIDATION",
+                lifecycle.rotateCredential(aliceId, aliceCredential, "x".repeat(101), "x-key").code());
+        assertTrue(auth.authenticate("alice-key").wasNoError(), "nothing changed");
+
+        assertTrue(lifecycle.setCredentialState(aliceId, aliceCredential, "revoked").succeeded());
+        assertEquals("CONFLICT", lifecycle.rotateCredential(aliceId, aliceCredential, null, "x-key").code(),
+                "a revoked credential cannot be rotated");
+        assertFalse(auth.authenticate("x-key").wasNoError());
+    }
+
+    @Test
+    void aRotationSurvivesARestart(@TempDir final Path root) {
+        bind(new FsAgentDtoStore(root), new FsAgentCredentialDtoStore(root));
+        final var alice = newAgent("alice", "alice-key");
+        final var aliceId = UUID.fromString(alice);
+        final var oldCredential = UUID.fromString(credentialIds(alice).get(0));
+        assertTrue(lifecycle.rotateCredential(aliceId, oldCredential, null, "alice-new-key").succeeded());
+
+        bind(new FsAgentDtoStore(root), new FsAgentCredentialDtoStore(root));
+
+        assertTrue(auth.authenticate("alice-key").wasError(), "the old key stays dead");
+        assertTrue(auth.authenticate("alice-new-key").wasNoError(), "the replacement survives");
+        assertEquals(List.of("active", "revoked"), credentialStates(alice).stream().sorted().toList());
     }
 
     @Test
