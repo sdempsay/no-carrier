@@ -40,8 +40,10 @@ public interface AgentLifecyclePort {
     Outcome<AetherPersisted<AgentDto>> setAgentState(UUID agentId, String lifecycleState);
 
     /**
-     * Revokes a credential. A credential that is not active can never be made active again: a revoked
-     * (for example rotated-away) key stays revoked, so an agent never has more than one live key.
+     * Revokes a credential. A plain revoke of the agent's current credential can be undone by restoring
+     * it (see {@code active} below) until the credential is rotated away; a non-current credential (for
+     * example a rotated-away key) can never be made active again, so an agent never has more than one
+     * live key.
      *
      * @param agentId agent that must own the credential
      * @param credentialId credential metadata id

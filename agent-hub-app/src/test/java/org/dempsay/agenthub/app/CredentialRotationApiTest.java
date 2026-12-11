@@ -124,6 +124,8 @@ class CredentialRotationApiTest {
         final var rotated = rotate(alice.id(), oldCredentialId, "{}", adminKey);
         assertEquals(200, rotated.statusCode(), rotated.body());
         final var newKey = body(rotated).get("apiKey").getAsString();
+        assertTrue(body(rotated).getAsJsonObject("credential").get("current").getAsBoolean(),
+                "the replacement is the current credential");
         assertEquals(200, get("/api/v1/agents/me", newKey).statusCode());
 
         final var before = auditActions().size();
@@ -147,11 +149,40 @@ class CredentialRotationApiTest {
         }
         assertNotNull(aliceEntry);
         final var states = new ArrayList<String>();
-        aliceEntry.getAsJsonArray("credentials").forEach((final var cred) ->
-                states.add(cred.getAsJsonObject().get("state").getAsString()));
+        final var currents = new ArrayList<Boolean>();
+        aliceEntry.getAsJsonArray("credentials").forEach((final var cred) -> {
+            states.add(cred.getAsJsonObject().get("state").getAsString());
+            currents.add(cred.getAsJsonObject().get("current").getAsBoolean());
+        });
         assertEquals(1, states.stream().filter("active"::equals).count(), "exactly one active credential");
         assertEquals(1, states.stream().filter("revoked"::equals).count(),
                 "the rotated-away credential stays in the inventory as revoked");
+        assertEquals(1, currents.stream().filter(Boolean::booleanValue).count(),
+                "exactly one current credential");
+        final var newCredentialId = body(rotated).get("credentialId").getAsString();
+        aliceEntry.getAsJsonArray("credentials").forEach((final var cred) -> {
+            final var object = cred.getAsJsonObject();
+            assertEquals(object.get("id").getAsString().equals(newCredentialId),
+                    object.get("current").getAsBoolean(),
+                    "only the replacement is current after rotation");
+        });
+
+        final var revokeNew = put("/api/v1/agents/" + alice.id() + "/credentials/" + newCredentialId,
+                "{\"state\":\"revoked\"}", adminKey);
+        assertEquals(200, revokeNew.statusCode(), revokeNew.body());
+        assertEquals(401, get("/api/v1/agents/me", newKey).statusCode(), "the revoked current key stops working");
+        assertEquals(409, put("/api/v1/agents/" + alice.id() + "/credentials/" + oldCredentialId,
+                "{\"state\":\"active\"}", adminKey).statusCode(),
+                "the rotated-away key stays unrestorable while the new current key is revoked");
+        final var restoreNew = put("/api/v1/agents/" + alice.id() + "/credentials/" + newCredentialId,
+                "{\"state\":\"active\"}", adminKey);
+        assertEquals(200, restoreNew.statusCode(), restoreNew.body());
+        assertEquals(200, get("/api/v1/agents/me", newKey).statusCode(), "the restored current key works again");
+        assertEquals(401, get("/api/v1/agents/me", alice.key()).statusCode(), "the old key stays dead");
+        assertEquals(409, put("/api/v1/agents/" + alice.id() + "/credentials/" + oldCredentialId,
+                "{\"state\":\"active\"}", adminKey).statusCode(), "and stays unrestorable after the restore");
+        assertTrue(auditActions().contains("credential.restore"), "the restore is audited");
+        assertFalse(auditActions().toString().contains(newKey), "no key in the audit log");
     }
 
     @Test

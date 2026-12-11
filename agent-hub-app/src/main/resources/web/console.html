@@ -961,6 +961,7 @@
                             <span class="flex-1"></span>
                             <button class="btn btn-ghost btn-xs cursor-pointer" x-show="cred.state === 'active'" @click="askRotateCredential(cred)" :disabled="rotatingCredentialId === cred.id" x-text="rotatingCredentialId === cred.id ? 'Rotating…' : 'Rotate'"></button>
                             <button class="btn btn-ghost btn-xs cursor-pointer" x-show="cred.state === 'active'" @click="askRevokeCredential(cred)">Revoke</button>
+                            <button class="btn btn-ghost btn-xs cursor-pointer" x-show="cred.state === 'revoked' && cred.current" @click="askRestoreCredential(cred)">Restore</button>
                           </div>
                         </template>
                       </div>
@@ -2338,6 +2339,7 @@ function noCarrierApp() {
       else if (kind === "retract") await this.removeMessage(payload, "retract");
       else if (kind === "revokeAgent") await this.setAgentLifecycle("revoked");
       else if (kind === "revokeCredential") await this.setCredentialState(payload, "revoked");
+      else if (kind === "restoreCredential") await this.setCredentialState(payload, "active");
       else if (kind === "rotateOwnKey") await this.rotateOwnKey();
       else if (kind === "rotateCredential") await this.rotateCredential(payload);
       else if (kind === "clearWake") await this.clearWakeConfig();
@@ -2360,8 +2362,15 @@ function noCarrierApp() {
     },
     askRevokeCredential(cred) {
       this.openConfirm("revokeCredential", "Revoke credential?",
-        "This key (" + cred.id.slice(0, 8) + "…) will stop working immediately and cannot be restored. Revoking is permanent for this key; rotate it instead to issue a replacement.",
+        cred.current
+          ? "This key (" + cred.id.slice(0, 8) + "…) will stop working immediately. It is the agent's current key, so it can be restored until it is rotated; once rotated, the old key can never be restored."
+          : "This key (" + cred.id.slice(0, 8) + "…) will stop working immediately and cannot be restored. Revoking is permanent for this key; rotate it instead to issue a replacement.",
         "Revoke", cred);
+    },
+    askRestoreCredential(cred) {
+      this.openConfirm("restoreCredential", "Restore credential?",
+        "This key (" + cred.id.slice(0, 8) + "…) will work again immediately when restored. It is the agent's current key; restore is refused if another key is active for this agent.",
+        "Restore", cred);
     },
     askRotateOwnKey() {
       if (!this.key || this.rotatingOwnKey) return;

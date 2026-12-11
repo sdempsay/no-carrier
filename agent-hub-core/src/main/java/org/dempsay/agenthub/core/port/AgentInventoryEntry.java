@@ -24,12 +24,17 @@ public record AgentInventoryEntry(
         String lastSeen) {
 
     /**
-     * A credential's id and state.
+     * A credential's id, state, and current flag.
      *
      * @param id credential metadata id
      * @param state {@code active}, {@code expired}, or {@code revoked}
+     * @param current whether this is the agent's current credential. Normally that is the latest one issued,
+     *     but for credentials stored before the flag existed the migration keeps the sole stamped credential
+     *     when exactly one is stamped (even if a newer credential was issued after it), otherwise the latest
+     *     stamped (by issued order), or the latest issued when none is stamped; a revoked current credential
+     *     can be restored, a non-current one cannot
      * @since 1.0.0
      */
-    public record CredentialState(String id, String state) {
+    public record CredentialState(String id, String state, boolean current) {
     }
 }

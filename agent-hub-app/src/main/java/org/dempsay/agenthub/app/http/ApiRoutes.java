@@ -510,7 +510,8 @@ public final class ApiRoutes {
         final var agentId = created.response().metadata().id();
         final var apiKey = UUID.randomUUID().toString().replace("-", "");
         final var credential = services.credentials().create(UUID.fromString(agentId),
-                new AgentCredentialDto(agentId, "unset", request.name() + "-key", null, null, null, "active"), apiKey);
+                new AgentCredentialDto(agentId, "unset", request.name() + "-key", null, null, null, "active",
+                        Boolean.TRUE), apiKey);
         if (credential.wasError()) {
             serverError(context, "Failed to create agent credential");
             return;

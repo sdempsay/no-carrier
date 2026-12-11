@@ -63,6 +63,13 @@ public final class HubRuntime implements AutoCloseable {
         } else if (migration.response().migratedSlugs() > 0) {
             LOG.info("migrated " + migration.response().migratedSlugs() + " wake channel slugs to channel ids");
         }
+        final var currentKeys = graph.credentials().migrateCurrentKeys();
+        if (currentKeys.wasError()) {
+            LOG.warning("credential current keys could not be migrated; the latest credential per agent "
+                    + "stays unrestorable until a later start stamps it");
+        } else if (currentKeys.response().intValue() > 0) {
+            LOG.info("stamped the current key on " + currentKeys.response() + " credentials");
+        }
 
         String adminKey = null;
         if (!graph.bootstrap().adminExists()) {

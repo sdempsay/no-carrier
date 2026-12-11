@@ -198,7 +198,8 @@ public class BearerAuthService implements BearerAuthPort {
                 current.lastUsedAt(),
                 current.expiresAt(),
                 current.revokedAt(),
-                current.state());
+                current.state(),
+                current.current());
         final var updated = credentialStore.update(e -> { }, AetherPrincipal.system(), matched.metadata().id(),
                 rewritten, matched.metadata().version(), UpdateOptions.defaults());
         if (updated.wasNoError()) {

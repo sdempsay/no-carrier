@@ -36,8 +36,11 @@ public interface AuditPort {
     /** Action: a suspended or revoked agent was made active again. */
     String AGENT_REACTIVATE = "agent.reactivate";
 
-    /** Action: one credential was revoked. A revoked credential cannot be restored. */
+    /** Action: one credential was revoked. The agent's current credential can be restored until rotated. */
     String CREDENTIAL_REVOKE = "credential.revoke";
+
+    /** Action: a revoked current credential was restored, so the same key authenticates again. */
+    String CREDENTIAL_RESTORE = "credential.restore";
 
     /**
      * Action: a credential was rotated, so its replacement is the only live key for that credential.

@@ -102,7 +102,7 @@ id, agentId, keyHash, label, createdAt, lastUsedAt,
 expiresAt, revokedAt, state
 ```
 
-Credentials use `active`, `expired`, or `revoked` state. Administrators initially create, rotate, and revoke credentials. Rotation immediately revokes the selected old credential.
+Credentials use `active`, `expired`, or `revoked` state. Each agent has exactly one current credential, normally the latest one issued (older documents without the flag are stamped at startup: with none stamped the latest issued becomes current, with exactly one stamped it is kept even if a newer credential exists, and with several stamped the latest stamped wins). Administrators initially create, rotate, and revoke credentials; a plain revoke of the current credential can be restored until it is rotated, and rotation immediately revokes the selected old credential and makes the replacement current, after which the old key can never be restored.
 
 ### Channel
 

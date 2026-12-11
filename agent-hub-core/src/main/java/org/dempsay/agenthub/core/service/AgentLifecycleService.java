@@ -95,17 +95,15 @@ public final class AgentLifecycleService implements AgentLifecyclePort {
             if (found.wasError() || !agentId.toString().equals(found.response().resource().agentId())) {
                 return Outcome.fail(NOT_FOUND, "Credential not found");
             }
-            final var current = found.response().resource().state();
+            final var credential = found.response().resource();
+            final var current = credential.state();
             if (state.equals(current)) {
                 return Outcome.fail(CONFLICT, "Credential is already " + state);
             }
             if (REVOKED.equals(state)) {
                 return revoke(agentId, credentialId, current);
             }
-            // A credential that is not active stays that way: a revoked (for example rotated-away)
-            // key can never be brought back, so an agent can never end up with a second live key
-            // alongside its replacement.
-            return Outcome.fail(CONFLICT, "A credential that is " + current + " cannot be restored");
+            return restore(agentId, credentialId, credential);
         }
     }
 
@@ -133,7 +131,7 @@ public final class AgentLifecycleService implements AgentLifecyclePort {
             }
             final var resolvedLabel = wanted == null || wanted.isBlank() ? current.label() : wanted;
             final var replacement = new AgentCredentialDto(agentId.toString(), "unset", resolvedLabel, null,
-                    current.expiresAt(), null, ACTIVE);
+                    current.expiresAt(), null, ACTIVE, Boolean.TRUE);
             final var rotated = credentials.rotate(credentialId, replacement, plaintextKey);
             if (rotated.wasError()) {
                 // A rotation that raced past this service (through the credential port directly) has
@@ -170,6 +168,37 @@ public final class AgentLifecycleService implements AgentLifecyclePort {
         return Outcome.ok(revoked.response());
     }
 
+    private Outcome<AetherPersisted<AgentCredentialDto>> restore(final UUID agentId, final UUID credentialId,
+            final AgentCredentialDto credential) {
+        // Only the current credential in revoked state can come back. A rotated-away key is
+        // non-current and stays dead forever, and an expired credential is not restorable either.
+        if (!REVOKED.equals(credential.state())) {
+            return Outcome.fail(CONFLICT, "A credential that is " + credential.state() + " cannot be restored");
+        }
+        if (!credential.isCurrent()) {
+            return Outcome.fail(CONFLICT,
+                    "A credential that is not the agent's current key cannot be restored");
+        }
+        // Restoring must never yield two active keys: the current credential is the only candidate,
+        // and it is refused while any other credential for the agent is active.
+        final var listed = credentials.list();
+        if (listed.wasError()) {
+            return Outcome.fail(INTERNAL, "Failed to check the agent's credentials");
+        }
+        final var anotherActive = listed.response().stream()
+                .anyMatch((final var row) -> !row.metadata().id().equals(credentialId.toString())
+                        && agentId.toString().equals(row.resource().agentId())
+                        && ACTIVE.equals(row.resource().state()));
+        if (anotherActive) {
+            return Outcome.fail(CONFLICT, "Another credential is active for this agent");
+        }
+        final var restored = credentials.restore(credentialId);
+        if (restored.wasError()) {
+            return Outcome.fail(INTERNAL, "Failed to restore the credential");
+        }
+        return Outcome.ok(restored.response());
+    }
+
     @Override
     public ExceptionalResponse<List<AgentInventoryEntry>> inventory() {
         final var listedAgents = agents.list();
@@ -183,7 +212,8 @@ public final class AgentLifecycleService implements AgentLifecyclePort {
                         row.metadata().createdAt()).thenComparing((final var row) -> row.metadata().id()))
                 .forEach((final var row) -> byAgent
                         .computeIfAbsent(row.resource().agentId(), (final var key) -> new ArrayList<>())
-                        .add(new AgentInventoryEntry.CredentialState(row.metadata().id(), row.resource().state())));
+                        .add(new AgentInventoryEntry.CredentialState(row.metadata().id(), row.resource().state(),
+                                row.resource().isCurrent())));
         final var entries = listedAgents.response().stream()
                 .sorted(Comparator.comparing((final AetherPersisted<AgentDto> row) ->
                         row.resource().name().toLowerCase(Locale.ROOT))

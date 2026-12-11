@@ -444,10 +444,22 @@ class HttpApiTest {
                 "the console shell should include the rotated-key dialog");
         assertTrue(shell.contains("A credential rotation is already in progress."),
                 "the console shell should warn when a rotation is already in flight");
-        assertFalse(shell.contains("setCredentialState(cred, 'active')"),
-                "the console shell must not offer to restore a revoked credential");
-        assertFalse(shell.contains("'Restore'"),
-                "the console shell must not label any credential action Restore");
+        assertTrue(shell.contains("x-show=\"cred.state === 'revoked' && cred.current\" "
+                        + "@click=\"askRestoreCredential(cred)\""),
+                "the console should offer Restore only for the current revoked credential");
+        assertTrue(shell.contains("setCredentialState(payload, \"active\")"),
+                "the console restore confirmation should reactivate the credential");
+        assertFalse(shell.contains("askRestoreCredential(cred)\" x-show=\"cred.state === 'revoked'\""),
+                "a merely revoked (rotated-away) credential must not offer Restore");
+        assertTrue(shell.matches("(?s).*cred\\.current\\s*\\?\\s*\"This key \\(\" \\+ cred\\.id\\.slice\\(0, 8\\) \\+ \".*?"
+                        + "current key, so it can be restored until it is rotated; once rotated, the old key can never be restored\\.\"\\s*:\\s*"
+                        + "\"This key \\(\" \\+ cred\\.id\\.slice\\(0, 8\\) \\+ \".*?"
+                        + "will stop working immediately and cannot be restored\\. Revoking is permanent for this key; "
+                        + "rotate it instead to issue a replacement\\.\"\\s*,.*"),
+                "the revoke confirmation should tie the restorable-until-rotated copy to cred.current "
+                        + "and the cannot-be-restored copy to its absence");
+        assertTrue(shell.contains("restore is refused if another key is active"),
+                "the restore confirmation should not promise no other key is active");
         assertTrue(shell.contains("cred.state === 'revoked' ? 'badge-error' : 'badge-ghost'"),
                 "a revoked credential should be marked revoked in the console");
         assertTrue(shell.contains("x-show=\"cred.state === 'active'\" @click=\"askRevokeCredential(cred)\""),

@@ -165,7 +165,7 @@ class AgentAdminApiTest {
     }
 
     @Test
-    void aCredentialIsRevokedOnItsOwnCannotBeRestoredAndIsAudited() {
+    void aRevokedCurrentCredentialIsRestoredAuditedAndWorksAgain() {
         final var alice = register("alice");
         final var credentialId = credentialIdOf("alice");
 
@@ -175,18 +175,22 @@ class AgentAdminApiTest {
         assertFalse(revoked.body().contains("keyHash"));
         assertEquals(401, get("/api/v1/agents/me", alice.key()).statusCode());
         assertEquals("active", agent("alice").get("status").getAsString(), "the agent itself is untouched");
-        assertEquals("revoked", agent("alice").getAsJsonArray("credentials").get(0).getAsJsonObject()
-                .get("state").getAsString());
+        final var revokedEntry = agent("alice").getAsJsonArray("credentials").get(0).getAsJsonObject();
+        assertEquals("revoked", revokedEntry.get("state").getAsString());
+        assertTrue(revokedEntry.get("current").getAsBoolean(),
+                "a plain-revoked credential stays the agent's current key");
 
         assertEquals(409, credential(alice.id(), credentialId, "revoked", adminKey).statusCode());
         final var before = auditActions().size();
         final var restore = credential(alice.id(), credentialId, "active", adminKey);
-        assertEquals(409, restore.statusCode(), restore.body());
-        assertEquals("CONFLICT", body(restore).get("code").getAsString());
-        assertTrue(body(restore).get("message").getAsString().contains("cannot be restored"),
-                restore.body());
-        assertEquals(401, get("/api/v1/agents/me", alice.key()).statusCode(), "the revoked key stays revoked");
-        assertEquals(before, auditActions().size(), "a refused restore is not audited");
+        assertEquals(200, restore.statusCode(), restore.body());
+        assertEquals("active", body(restore).get("state").getAsString());
+        assertFalse(restore.body().contains("keyHash"));
+        assertEquals(200, get("/api/v1/agents/me", alice.key()).statusCode(), "the same key works again");
+        assertEquals(before + 1, auditActions().size(), "a successful restore is audited");
+        assertEquals(409, credential(alice.id(), credentialId, "active", adminKey).statusCode(),
+                "restoring an active credential is a no-op conflict");
+        assertEquals(before + 1, auditActions().size(), "the refused second restore is not audited");
 
         assertEquals(404, credential(alice.id(), "00000000-0000-0000-0000-000000000000", "revoked", adminKey)
                 .statusCode());
@@ -197,12 +201,13 @@ class AgentAdminApiTest {
                 .statusCode());
 
         final var actions = auditActions();
-        assertEquals("credential.revoke", actions.get(0));
-        assertFalse(actions.contains("credential.restore"), "no restore ever happened");
+        assertEquals("credential.restore", actions.get(0));
+        assertEquals("credential.revoke", actions.get(1));
         final var newest = audit().get(0).getAsJsonObject();
         assertEquals("credential", newest.get("targetType").getAsString());
         assertEquals(credentialId, newest.get("targetId").getAsString());
         assertEquals(adminId, newest.get("actorAgentId").getAsString());
+        assertFalse(audit().toString().contains(alice.key()), "the audit log never carries a key");
     }
 
     @Test
@@ -233,6 +238,8 @@ class AgentAdminApiTest {
                 .get("id").getAsString());
         assertEquals("active", aliceEntry.getAsJsonArray("credentials").get(0).getAsJsonObject().get("state")
                 .getAsString());
+        assertTrue(aliceEntry.getAsJsonArray("credentials").get(0).getAsJsonObject().get("current")
+                .getAsBoolean(), "the agent's only credential is its current one");
         assertTrue(aliceEntry.get("lastSeen").getAsString().endsWith("Z"));
 
         assertEquals(List.of("admin"), strings(agent("admin").getAsJsonArray("roles")));
