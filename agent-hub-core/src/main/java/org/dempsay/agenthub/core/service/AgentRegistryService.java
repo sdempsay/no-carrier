@@ -9,6 +9,7 @@ import org.dempsay.aether.api.store.UpdateOptions;
 import org.dempsay.agenthub.api.model.AgentDto;
 import org.dempsay.agenthub.api.model.AgentDtoStore;
 import org.dempsay.agenthub.core.port.AgentRegistryPort;
+import org.dempsay.agenthub.core.port.NotificationPort;
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
 
 /**
@@ -21,15 +22,28 @@ public class AgentRegistryService implements AgentRegistryPort {
     private static final int SEQ_RETRY_LIMIT = 5;
 
     private final AgentDtoStore store;
+    private final NotificationPort notifications;
 
     public AgentRegistryService(final AgentDtoStore store) {
+        this(store, new NoOpNotificationPort());
+    }
+
+    /**
+     * Creates the service with an agent-change notification sink.
+     *
+     * @param store agent store
+     * @param notifications sink notified after a successful create or update; null means no notifications
+     */
+    public AgentRegistryService(final AgentDtoStore store, final NotificationPort notifications) {
         this.store = store;
+        this.notifications = notifications == null ? new NoOpNotificationPort() : notifications;
     }
 
     @Override
     public ExceptionalResponse<AetherPersisted<AgentDto>> create(final AgentDto dto) {
         final var response = store.create(e -> { }, AetherPrincipal.system(), dto);
         if (response.wasNoError()) {
+            notifications.notifyAgentChanged(response.response().metadata().id());
             return ExceptionalResponse.success(response.response());
         } else {
             return ExceptionalResponse.failure();
@@ -109,6 +123,7 @@ public class AgentRegistryService implements AgentRegistryPort {
             final var saved = store.update(e -> { }, AetherPrincipal.system(), agentId.toString(),
                     updated, response.response().metadata().version(), UpdateOptions.defaults());
             if (saved.wasNoError()) {
+                notifications.notifyAgentChanged(agentId.toString());
                 return ExceptionalResponse.success(saved.response());
             }
         }

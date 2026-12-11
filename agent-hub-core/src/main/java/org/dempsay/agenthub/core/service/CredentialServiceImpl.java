@@ -11,6 +11,7 @@ import org.dempsay.agenthub.api.model.AgentCredentialDto;
 import org.dempsay.agenthub.api.model.AgentCredentialDtoStore;
 import org.dempsay.agenthub.core.port.CredentialHashPort;
 import org.dempsay.agenthub.core.port.CredentialServicePort;
+import org.dempsay.agenthub.core.port.NotificationPort;
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
 
 /**
@@ -22,11 +23,26 @@ import org.dempsay.utils.exceptional.api.ExceptionalResponse;
 public class CredentialServiceImpl implements CredentialServicePort {
     private final AgentCredentialDtoStore store;
     private final CredentialHashPort hashPort;
+    private final NotificationPort notifications;
     private final Object rotateLock = new Object();
 
     public CredentialServiceImpl(final AgentCredentialDtoStore store, final CredentialHashPort hashPort) {
+        this(store, hashPort, new NoOpNotificationPort());
+    }
+
+    /**
+     * Creates the service with an agent-change notification sink.
+     *
+     * @param store credential store
+     * @param hashPort credential hasher
+     * @param notifications sink notified with the owning agent's id after a successful create,
+     *                      revoke, or rotate; null means no notifications
+     */
+    public CredentialServiceImpl(final AgentCredentialDtoStore store, final CredentialHashPort hashPort,
+            final NotificationPort notifications) {
         this.store = store;
         this.hashPort = hashPort;
+        this.notifications = notifications == null ? new NoOpNotificationPort() : notifications;
     }
 
     @Override
@@ -48,6 +64,7 @@ public class CredentialServiceImpl implements CredentialServicePort {
 
         final var response = store.create(e -> { }, AetherPrincipal.system(), newCredential);
         if (response.wasNoError()) {
+            notifications.notifyAgentChanged(agentId.toString());
             return ExceptionalResponse.success(response.response());
         } else {
             return ExceptionalResponse.failure();
@@ -101,6 +118,7 @@ public class CredentialServiceImpl implements CredentialServicePort {
                 return ExceptionalResponse.failure();
             }
 
+            notifications.notifyAgentChanged(oldCredential.agentId());
             return ExceptionalResponse.success(created.response());
         }
     }
@@ -113,7 +131,11 @@ public class CredentialServiceImpl implements CredentialServicePort {
         }
 
         final var at = revokedAt == null || revokedAt.isBlank() ? Instant.now().toString() : revokedAt;
-        return revokePersisted(credentialId, existing.response(), at);
+        final var revoked = revokePersisted(credentialId, existing.response(), at);
+        if (revoked.wasNoError()) {
+            notifications.notifyAgentChanged(existing.response().resource().agentId());
+        }
+        return revoked;
     }
 
     @Override

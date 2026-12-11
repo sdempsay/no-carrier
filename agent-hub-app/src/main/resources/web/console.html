@@ -9,6 +9,7 @@
 <script src="/assets/tailwindcss-browser-4.3.5.js"></script>
 <script src="/assets/alpinejs-router-1.3.5.min.js" defer></script>
 <script defer src="/assets/alpinejs-3.15.0.min.js"></script>
+<script src="/assets/ssejs-2.8.0.min.js"></script>
 <style>
   /* daisyUI v5 custom theme scoped via CSS variables on [data-theme="no-carrier"]. */
   [data-theme="no-carrier"] {
@@ -1430,7 +1431,7 @@
     <div class="alert alert-warning shadow-lg py-2 text-sm"><span x-text="settingsToast"></span></div>
   </div>
 
-  <!-- API error toast (the header poller indicator is for connection state only) -->
+  <!-- API error toast (the header connection indicator is for connection state only) -->
   <div class="fixed bottom-16 left-1/2 -translate-x-1/2 toast toast-bottom toast-center" style="z-index:1000" x-show="errorToast" x-cloak>
     <div class="alert alert-error shadow-lg py-2 text-sm"><span x-text="errorToast"></span></div>
   </div>
@@ -1439,6 +1440,11 @@
 <script>
 /* no-carrier console — Alpine.js SPA served directly by the board. */
 function noCarrierApp() {
+  // The single sse.js client for this console session. It lives in this closure,
+  // never on the reactive component: Alpine proxies plain objects read back off
+  // the component, so transport guards compare only the _sseLinkSeq/streamGen
+  // primitives and the client is never identity-compared (or proxied at all).
+  let liveSseClient = null;
   return {
     /* ---------- state ---------- */
     key: "",
@@ -1471,8 +1477,6 @@ function noCarrierApp() {
     connState: "connecting",
     connText: "connecting",
     activityPulse: false,
-    pollCountdown: 24,
-    pollStartedAt: 0,
 
     status: "online",
     lastStatus: "online",
@@ -1583,13 +1587,82 @@ function noCarrierApp() {
     messageCache: new Map(),
     nameCache: {},
     namePending: new Set(),
-    // Monotonic token and abort controller to ignore/cancel stale long-polls after channel or key switches.
+    // Monotonic token to ignore stale transport work after key switches.
     streamGen: 0,
-    pollAbort: null,
     // True between the pane going to the background (window blur or tab
     // hidden) and the next focus/visible regain; consumed by that regain so
     // the paired events that fire together refetch only once.
     _paneBackgrounded: false,
+    // When the current backgrounding began, and whether any SSE event arrived
+    // while backgrounded (proof the stream kept delivering). A healthy stream
+    // is stale-recovered on regain only after _staleBackgroundMs with no such
+    // event — see onPaneRegain.
+    _paneBackgroundedAt: 0,
+    _paneSseEventWhileBackgrounded: false,
+    _staleBackgroundMs: 300000,
+    // SSE transport state (primitives only; the client itself is the closure
+    // variable above). Guards compare seq/gen, never the client by identity:
+    // Alpine proxies plain objects read off the component.
+    _sseSeq: 0,
+    _sseLinkSeq: 0,
+    _sseHeartbeatTimer: null,
+    _sseHeartbeatMs: 60000,
+    _sseChain: null,
+    // True once the global stream has opened this key session; distinguishes a first connect
+    // ("connecting") from a drop ("reconnecting…") in the error handler. Reset only on key
+    // change. (Catch-up runs on reconnect opens, and on a first open that did not release
+    // loadAll's bounded wait — see startSse.)
+    _sseOpenedOnce: false,
+    // Seq of the link whose open last landed (0 = the current link has not
+    // opened yet). _currentSseLink keys on it: a restarted link that has not
+    // opened must not be handed to loadAll's catch-up fire (see there).
+    // Reset only on key change, alongside _sseOpenedOnce.
+    _sseOpenedSeq: 0,
+    // Initial-load sequencing (see loadAll/startSse): the stream subscribes before the REST
+    // snapshot; events arriving while _initialLoadPending are buffered (_bufferedSseEvents)
+    // and drained through the serialized queue once the snapshot and the initial channel load
+    // have landed (_initialSnapshotDone). Coverage for the first open turns on whether that
+    // open released loadAll's bounded wait (_sseFirstOpenReleasedWait): only then did the
+    // subscription exist before the snapshot GETs were issued, so snapshot plus buffered
+    // events cover the gap and no catch-up is owed — unless the load then fails, which drops
+    // that buffer with no snapshot ever landing (see loadAll's failure path). If the wait
+    // timed out, publishes between the snapshot GETs being processed and the subscription
+    // landing are in neither snapshot nor buffer, so the first open owes one catch-up
+    // (_initialCatchUpOwed) even mid-load, latched at the open and run after snapshot/drain
+    // on the link current at fire time (see _currentSseLink; a not-yet-opened
+    // restarted link defers it to the next/current link's reconnect open);
+    // a first open after a failed load (no snapshot ever landed) likewise owes
+    // it, so coverage never keys on _initialSnapshotDone alone.
+    _initialLoadPending: false,
+    _initialSnapshotDone: false,
+    _initialCatchUpOwed: false,
+    _bufferedSseEvents: [],
+    _sseFirstOpenPromise: null,
+    _sseFirstOpenResolve: null,
+    _sseFirstOpenReleasedWait: false,
+    _sseFirstOpenWaitMs: 3000,
+    _channelLoadPromise: null,
+    // Per-channel cursor + ordering key for every channel seen, so other-channel arrivals and
+    // cache restores advance/read the right channel's cursor, never the open channel's.
+    _channelCursors: {},
+    _channelCursorKeys: {},
+    // channelId -> true when its cache may miss messages (a reconnect gap); switching there
+    // renders the cache immediately and refreshes in the background instead of blocking.
+    _channelCacheStale: {},
+    // loadUnread coalescing (see loadUnread): join in-flight, reuse a snapshot
+    // younger than _unreadCoalesceMs, + _unreadGen latest-wins guard. No
+    // trailing fetch: a coalesced call must not schedule a second REST read.
+    _unreadInFlight: null,
+    _unreadGen: 0,
+    _unreadLastLoadedAt: 0,
+    _unreadCoalesceMs: 500,
+    // channelId -> highest (createdAt|id) key this client has marked read
+    // locally; live arrivals at or below it are read echoes, not new unread.
+    _unreadReadCursorByChannel: {},
+    // Unread entries stashed when a channel leaves the local list (archive, delete,
+    // revoke, visibility loss): restored if a later upsert returns the channel
+    // (unarchive/restore/re-grant) instead of undercounting until the next catch-up.
+    _removedChannelUnread: {},
 
     /* ---------- lifecycle ---------- */
     init() {
@@ -1621,7 +1694,7 @@ function noCarrierApp() {
       window.addEventListener("blur", () => this.notePaneBackgrounded());
       window.addEventListener("focus", () => this.onPaneFocus());
       document.addEventListener("visibilitychange", () => this.onPaneVisibilityChange());
-      if (this.isPaneHidden()) this._paneBackgrounded = true;
+      if (this.isPaneHidden()) { this._paneBackgrounded = true; this._paneBackgroundedAt = Date.now(); }
       document.addEventListener("keydown", (e) => {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); if (this.showSearch) { this.closeSearch(); } else { this.openSearch(); } return; }
         if (e.key !== "Escape") return;
@@ -1641,14 +1714,6 @@ function noCarrierApp() {
         if (this.showKey && this.key) { this.showKey = false; return; }
         if (this.openThreadId) this.closeThread();
       });
-      // Countdown to the next poll; reset whenever a poll starts.
-      // Computed from a timestamp (not a decrement) so a duplicate
-      // timer or a throttled tab cannot make it fall by 2s per tick.
-      if (this._countdownTimer) clearInterval(this._countdownTimer);
-      this._countdownTimer = setInterval(() => {
-        if (!this.pollStartedAt) return;
-        this.pollCountdown = Math.max(0, 24 - Math.floor((Date.now() - this.pollStartedAt) / 1000));
-      }, 1000);
       if (!this.key) { this.showKey = true; this.keyInput = ""; return; }
       this.loadAll();
     },
@@ -1677,6 +1742,21 @@ function noCarrierApp() {
     async loadAll() {
       this.connState = "connecting"; this.connText = "connecting";
       this.channelsLoading = true;
+      // Subscribe before the snapshot: the server subscribes before it sends headers, so once
+      // the first open lands every later change is delivered to this client. Events arriving
+      // while the snapshot (and the initial channel load it triggers) is in flight are buffered
+      // and drained right after loadAll settles (see queueSseEvent), so the snapshot's wholesale
+      // assignments cannot overwrite a live-applied event and no event can fall between the
+      // snapshot and the subscription. The bounded wait keeps a board whose stream never opens
+      // from stalling the load: if it expires, the first open (whenever it lands) runs the one
+      // catch-up a reconnect would (see startSse).
+      this._initialLoadPending = true;
+      this._initialSnapshotDone = false;
+      this._initialCatchUpOwed = false;
+      this._sseFirstOpenReleasedWait = false;
+      this._bufferedSseEvents = [];
+      this.ensureLiveTransport();
+      await this._awaitFirstSseOpenOrTimeout();
       try {
         const [me, dir, chans] = await Promise.all([
           this.api("/api/v1/agents/me"),
@@ -1685,24 +1765,112 @@ function noCarrierApp() {
           this.loadUnread(),
         ]);
         this.agentId = me.id; this.meName = me.name || ""; this.meKind = me.kind || "";
-        this.meCaps = Array.isArray(me.capabilities) ? me.capabilities : [];
+        this.meCaps = this.agentCaps(me);
         this.status = me.declaredStatus || "online";
         this.lastStatus = this.status;
         this.meLoaded = true;
         this.sendHeartbeat();
-        if (this.meIsAdmin()) this.loadAgentInventory();
+        // Awaited (best-effort inside): the inventory assigns wholesale, so
+        // firing it unawaited here would let its response land after the
+        // buffered drain below and erase a live credential/name patch the
+        // drain applies through the serialized queue.
+        if (this.meIsAdmin()) await this.loadAgentInventory();
         this.agents = Array.isArray(dir) ? dir : (dir.agents || []);
         this.agents.forEach((a) => { this.nameCache[a.id] = a.name; });
         this.channels = Array.isArray(chans) ? chans : (chans.channels || []);
         this.channelsLoading = false;
-        this.syncFromRouter();
+        // Await the initial channel load syncFromRouter kicks off (setChannel returns it), so
+        // buffered events drain only after the snapshot and that first page have landed.
+        await this.syncFromRouter();
+        this._initialLoadPending = false;
+        this._initialSnapshotDone = true;
+        this._drainBufferedSseEvents();
+        // A first open that landed mid-load without releasing the bounded wait
+        // subscribed after the snapshot GETs were issued, so publishes in that gap
+        // are in neither snapshot nor buffer: run its latched catch-up now, queued
+        // behind the drained buffered events on the serialized chain. The link is
+        // re-resolved at fire time (_currentSseLink): a mid-load restart
+        // (stopPoll/startSse) bumps gen/seq, stranding any link captured at latch
+        // time — its queued task would drop silently at the link check while
+        // the mid-load restart's own reconnect open was suppressed in favour
+        // of this latched run.
+        // A restarted link that has not opened by fire time resolves null
+        // here and the fire is skipped: the next/current link's reconnect open
+        // after the fire runs the one catch-up instead (see _currentSseLink).
+        if (this._initialCatchUpOwed) {
+          this._initialCatchUpOwed = false;
+          const catchUpLink = this._currentSseLink();
+          if (catchUpLink) this.runSseCatchUp(catchUpLink);
+        }
       } catch (err) {
+        this._initialLoadPending = false;
+        this._bufferedSseEvents = [];
         this.channelsLoading = false;
         this.connText = err.message === "bad key" ? "bad key" : "error";
         this.connState = "error";
         this.keyMsg = err.message === "bad key" ? "That key was rejected — try again." : "Could not reach the board (" + err.message + ").";
         this.showKey = true;
+        // Any first open that already landed during this load owes a catch-up
+        // here, latched or not: the buffered events were just dropped with the
+        // failed load and no snapshot ever landed to cover them, so a
+        // wait-releasing open (which latched nothing, expecting snapshot plus
+        // buffer to cover its gap) is in the same position as an uncovered one.
+        // Firing whenever the stream has opened covers both, on the link
+        // re-resolved at fire time (see _currentSseLink) so a mid-load restart
+        // since the open cannot strand it; with no open yet there is nothing to
+        // fire, and a later first open runs the catch-up from the open handler
+        // instead (see startSse) — as does a restarted link that has not opened
+        // by fire time: the next/current link's reconnect open runs it (see
+        // _currentSseLink).
+        // The queued task runs regardless of the key
+        // form shown above, so dismissing it cannot strand stale state until
+        // the next reconnect/regain.
+        if (this._initialCatchUpOwed || this._sseOpenedOnce) {
+          this._initialCatchUpOwed = false;
+          const catchUpLink = this._currentSseLink();
+          if (catchUpLink) this.runSseCatchUp(catchUpLink);
+        }
       }
+    },
+    // Resolves when the stream first opens (startSse resolves _sseFirstOpenPromise) or after
+    // the bounded wait; immediately when there is no stream to wait for (no key, sse.js failed
+    // to load, or the stream already opened this session).
+    async _awaitFirstSseOpenOrTimeout() {
+      if (!liveSseClient || this._sseOpenedOnce || typeof SSE === "undefined") {
+        // Already opened before this load: that subscription predates the snapshot, so
+        // the wait counts as released by an open. No stream to wait for: nothing
+        // released it (and no open will claim coverage either).
+        this._sseFirstOpenReleasedWait = !!this._sseOpenedOnce;
+        return;
+      }
+      this._sseFirstOpenReleasedWait = false;
+      this._sseFirstOpenPromise = new Promise((resolve) => { this._sseFirstOpenResolve = resolve; });
+      let timer = null;
+      let timedOut = false;
+      await Promise.race([
+        this._sseFirstOpenPromise,
+        new Promise((resolve) => { timer = setTimeout(() => { timedOut = true; resolve(); }, this._sseFirstOpenWaitMs); }),
+      ]);
+      if (timer !== null) clearTimeout(timer);
+      if (timedOut) {
+        // The wait expired before any open released it: loadAll issues the snapshot
+        // GETs now, and a later open subscribes after them. Clear the pending
+        // resolver so that late open sees the wait as not released by it — the open
+        // handler sets _sseFirstOpenReleasedWait synchronously only when it releases
+        // a still-pending wait, and a 401 error release leaves it false.
+        this._sseFirstOpenReleasedWait = false;
+        this._sseFirstOpenResolve = null;
+        this._sseFirstOpenPromise = null;
+      } else {
+        this._sseFirstOpenPromise = null;
+      }
+    },
+    // Replay events buffered during the initial load through the serialized queue, in arrival
+    // order. Link checks still apply at execution: events from a superseded stream are dropped.
+    _drainBufferedSseEvents() {
+      const buffered = this._bufferedSseEvents || [];
+      this._bufferedSseEvents = [];
+      for (const entry of buffered) this.queueSseEvent(entry.link, entry.fn);
     },
 
     /* ---------- routing (alpinejs-router) ---------- */
@@ -1713,26 +1881,39 @@ function noCarrierApp() {
       if (!this.channels.length) return;
       const path = this.$router.path;
       const slug = this.$router.params.slug;
-      if (path === "/") {
+      const routed = slug ? this.channels.find((c) => c.slug === slug) : null;
+      if (path === "/" || !routed) {
+        // Redirect to the stored/first channel. The redirect only re-runs this sync
+        // via the $router watch, so return the target's load directly: loadAll awaits
+        // this promise before draining buffered events, and "drain after the initial
+        // channel page" must hold on this branch too. If the watcher's re-sync already
+        // ran inside replace() and started that load, _channelLoadPromise holds it;
+        // if it runs later it no-ops (setChannel sets channelId synchronously), so
+        // starting the load here is the only start either way.
         const target = this.channels[0];
-        if (target) this.$router.replace("/channels/" + target.slug);
+        if (target) {
+          this.$router.replace("/channels/" + target.slug);
+          if (this.channelId !== target.id) {
+            this._channelLoadPromise = this.setChannel(target.id);
+          }
+          return this._channelLoadPromise;
+        }
         return;
       }
-      if (!slug) {
-        if (this.channels[0]) this.$router.replace("/channels/" + this.channels[0].slug);
-        return;
+      // Returned so loadAll can await the initial channel load before draining buffered events;
+      // other callers (router watch) ignore it.
+      if (this.channelId !== routed.id) {
+        this._channelLoadPromise = this.setChannel(routed.id);
+        return this._channelLoadPromise;
       }
-      const ch = this.channels.find((c) => c.slug === slug);
-      if (!ch) {
-        if (this.channels[0]) this.$router.replace("/channels/" + this.channels[0].slug);
-        return;
-      }
-      if (this.channelId !== ch.id) this.setChannel(ch.id);
     },
 
     /* ---------- channels / messages ---------- */
     setChannel(id) {
-      this.stopPoll();
+      // Switching channels never touches the transport: the single global stream stays up and
+      // agents/unread refresh only on (re)connect catch-up. The outgoing
+      // channel's records are folded into its cache first, so switching back renders instantly.
+      if (this.channelId && this.channelId !== id) this.syncCache(this.channelId);
       this.channelId = id;
       this.showChannelAbout = false;
       this.persistConsoleState();
@@ -1741,13 +1922,36 @@ function noCarrierApp() {
       this.cursorMsg = null;
       this.openThreadId = null;
       this.mobileView = "topics";
-      this.loadMessages(id);
+      return this.loadMessages(id);
     },
     async loadMessages(id) {
       if (!id) return;
+      const cached = this.messageCache.get(id);
+      if (cached) {
+        // Render from cache immediately: no fetch, no transport restart. A known-stale cache
+        // (reconnect gap) refreshes in the background below instead of blocking the switch.
+        const knownIds = new Set(Object.keys(this.records));
+        this.ingest(cached);
+        this.restoreChannelCursor(id);
+        this.messagesLoading = false;
+        this.pulseActivity();
+        this.syncThreadFromQuery();
+        this.ensureLiveTransport();
+        this.scrollPanes(this.topicSort === "activity-asc");
+        // Same batch marking as the fetch path below (deep-link arrivals in the cached batch
+        // count; ids already known do not re-mark). Runs after the instant render.
+        await this.markOpenThreadArrivals(cached, id, knownIds);
+        if (this.channelId !== id) return; // user switched away while marking
+        if (this._channelCacheStale[id]) this.refreshChannelMessages(id);
+        return;
+      }
       this.messagesLoading = true;
       try {
-        const batch = await this.fetchMessages(id);
+        const batch = await this.fetchChannelMessages(id);
+        // Merge, not overwrite: a global-stream arrival for this channel can land (and enter
+        // records/cache via syncCache) while this fetch is in flight, and it may postdate the
+        // fetched page, so overwriting would drop it from the cache.
+        this.mergeChannelCache(id, batch);
         if (this.channelId !== id) return; // user switched away while fetching
         const knownIds = new Set(Object.keys(this.records));
         this.ingest(batch);
@@ -1760,16 +1964,16 @@ function noCarrierApp() {
         // link against it. Mark from the batch itself (awaited), not the
         // possibly-stale unread snapshot markThreadRead guards on: a reply
         // that arrived while another channel was open is in this batch but
-        // not in that snapshot, and the poll cursor has already advanced
+        // not in that snapshot, and the channel cursor has already advanced
         // past it, so nothing later would re-mark it. When sync already
         // fired markThreadRead for the same upTo, markRead dedupes to the
         // in-flight promise instead of double-marking. No deep link (no
-        // open thread) -> helper is a no-op. Later arrivals land via
-        // stream()/fetchMessages(), which mark the same way.
+        // open thread) -> helper is a no-op. Later arrivals land via the
+        // live paths, which mark the same way.
         await this.markOpenThreadArrivals(batch, id, knownIds);
         if (this.channelId !== id) return; // user switched away while marking
         this.scrollPanes(this.topicSort === "activity-asc");
-        this.startPoll();
+        this.ensureLiveTransport();
       } catch (err) {
         this.messagesLoading = false;
         if (err.message === "bad key") {
@@ -1780,30 +1984,87 @@ function noCarrierApp() {
         }
       }
     },
-    async fetchMessages(id) {
-      const cached = this.messageCache.get(id);
-      if (cached) {
-        // Return the cached batch instantly; refresh in the background without regressing cursor.
-        this.api("/api/v1/channels/" + id + "/messages?limit=100")
-          .then(async (batch) => {
-            this.messageCache.set(id, batch);
-            if (this.channelId === id) {
-              const knownIds = new Set(Object.keys(this.records));
-              this.ingest(batch);
-              this.advanceCursor(batch);
-              // Same already-open-thread marking as the poll path: this refresh
-              // can land after a ?thread= deep link (or a click) opened a thread
-              // against the cached batch. Only ids not already known count as
-              // arrivals, so re-ingesting cached history does not re-mark.
-              await this.markOpenThreadArrivals(batch, id, knownIds);
-            }
-          })
-          .catch(() => {});
-        return cached;
+    async fetchChannelMessages(id, after) {
+      let path = "/api/v1/channels/" + id + "/messages?limit=100";
+      if (after) path += "&after=" + encodeURIComponent(after);
+      return this.api(path);
+    },
+    // Background refresh of a known-stale cache (used on switch after a reconnect gap): the
+    // cached view is already on screen; the fresh page merges in when it lands, with the same
+    // already-open-thread marking as the live path (only previously-unknown ids count as
+    // arrivals, so re-ingesting cached history does not re-mark).
+    async refreshChannelMessages(id) {
+      try {
+        const batch = await this.fetchChannelMessages(id);
+        this.mergeChannelCache(id, batch);
+        this.noteChannelCursor(id, batch);
+        delete this._channelCacheStale[id];
+        if (this.channelId === id) {
+          const knownIds = new Set(Object.keys(this.records));
+          this.ingest(batch);
+          this.advanceCursor(batch);
+          this.syncCache(id);
+          await this.markOpenThreadArrivals(batch, id, knownIds);
+        }
+      } catch (err) {
+        if (err && err.message === "bad key") this.apiError(err);
+        this._channelCacheStale[id] = true; // still stale; the next switch retries
       }
-      const batch = await this.api("/api/v1/channels/" + id + "/messages?limit=100");
-      this.messageCache.set(id, batch);
-      return batch;
+    },
+    // Union by message id (fresh batch wins on conflicts, e.g. tombstones), newest 100 kept.
+    mergeChannelCache(id, batch) {
+      const byId = new Map();
+      for (const m of this.messageCache.get(id) || []) { if (m && m.id) byId.set(m.id, m); }
+      for (const m of batch || []) { if (m && m.id) byId.set(m.id, m); }
+      const merged = [...byId.values()]
+        .sort((a, b) => {
+          const cmp = (b.createdAt || "").localeCompare(a.createdAt || "");
+          return cmp !== 0 ? cmp : (b.id || "").localeCompare(a.id || "");
+        })
+        .slice(0, 100);
+      this.messageCache.set(id, merged);
+      return merged;
+    },
+    // Live arrival for a non-open channel: fold it into that channel's cache (if cached) so a
+    // later switch renders it instantly and correctly, deduped/replaced by id.
+    appendToChannelCache(id, msg) {
+      const cached = this.messageCache.get(id);
+      if (!cached || !msg || !msg.id) return;
+      const at = cached.findIndex((m) => m && m.id === msg.id);
+      if (at >= 0) cached[at] = msg; else cached.push(msg);
+      cached.sort((a, b) => {
+        const cmp = (b.createdAt || "").localeCompare(a.createdAt || "");
+        return cmp !== 0 ? cmp : (b.id || "").localeCompare(a.id || "");
+      });
+      if (cached.length > 100) cached.length = 100;
+      this.messageCache.set(id, cached);
+    },
+    noteChannelCursor(id, batch) {
+      if (!id || !batch) return;
+      for (const m of batch) {
+        if (!m || !m.cursor) continue;
+        const key = (m.createdAt || "") + "|" + (m.id || "");
+        if (!this._channelCursorKeys[id] || key > this._channelCursorKeys[id]) {
+          this._channelCursorKeys[id] = key;
+          this._channelCursors[id] = m.cursor;
+        }
+      }
+    },
+    // Restores the open-channel cursor fields from the per-channel cursor (or the cached
+    // records' newest message) after a cache-rendered switch.
+    restoreChannelCursor(id) {
+      let best = null;
+      for (const m of Object.values(this.records)) {
+        if (!m) continue;
+        if (!best
+          || (m.createdAt || "").localeCompare(best.createdAt || "") > 0
+          || ((m.createdAt || "") === (best.createdAt || "") && (m.id || "").localeCompare(best.id || "") > 0)) {
+          best = m;
+        }
+      }
+      this.cursorMsg = best;
+      this.cursor = this._channelCursors[id] || (best ? best.cursor : null) || null;
+      if (best && best.cursor && !this._channelCursors[id]) this.noteChannelCursor(id, [best]);
     },
     ingest(batch) {
       if (!batch) return;
@@ -1813,6 +2074,7 @@ function noCarrierApp() {
     },
     advanceCursor(batch) {
       if (!batch || !batch.length) return;
+      if (this.channelId) this.noteChannelCursor(this.channelId, batch);
       for (const m of batch) {
         if (!m || !m.cursor) continue;
         if (!this.cursorMsg) {
@@ -1857,33 +2119,446 @@ function noCarrierApp() {
         .sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
     },
 
-    /* ---------- poll ---------- */
+    /* ---------- live transport: one global SSE stream (sse.js), no fallback ---------- */
+    // stopPoll closes the stream and bumps streamGen to invalidate in-flight work.
+    // (Name kept: every caller already routes (re)starts through startPoll.)
     stopPoll() {
       this.streamGen++;
-      if (this.pollAbort) {
-        this.pollAbort.abort();
-        this.pollAbort = null;
+      this.stopSse();
+    },
+    stopSse() {
+      this._sseLinkSeq = 0;
+      if (this._sseHeartbeatTimer) { clearInterval(this._sseHeartbeatTimer); this._sseHeartbeatTimer = null; }
+      if (liveSseClient) {
+        const client = liveSseClient;
+        liveSseClient = null;
+        try { client.close(); } catch (e) { /* already closed */ }
       }
     },
+    // Hard (re)start: stops any existing client, then starts a fresh one with the
+    // current key's Authorization header.
     startPoll() {
       this.stopPoll();
-      this.stream();
+      this.startLive();
+    },
+    startLive() {
+      // The global stream is session-scoped, not channel-scoped: it needs only the key.
+      if (!this.key || liveSseClient) return;
+      if (typeof SSE === "undefined") {
+        this.connState = "error"; this.connText = "error";
+        this.showError("Live updates unavailable (sse.js failed to load).");
+        return;
+      }
+      try {
+        this.startSse();
+      } catch (e) {
+        this.connState = "error"; this.connText = "error";
+      }
+    },
+    // Ensures the single SSE connection exists. Channel switches call this (via
+    // loadMessages) and must not tear down a healthy global stream or refetch
+    // anything; between sse.js retries the client object still exists, so this
+    // is a no-op and the library's own schedule governs.
+    ensureLiveTransport() {
+      if (!this.key) return;
+      if (liveSseClient) return; // alive, connecting, or reconnect scheduled by sse.js
+      this.startPoll();
+    },
+    // Healthy = an sse.js client exists (connected, connecting, or between its
+    // automatic retries). Focus regain recovers only a genuinely dead transport.
+    liveTransportHealthy() {
+      return !!liveSseClient;
+    },
+    ensureHeartbeatTimer(seq) {
+      if (this._sseHeartbeatTimer) return;
+      this._sseHeartbeatTimer = setInterval(() => { if (seq === this._sseLinkSeq) this.sendHeartbeat(); }, this._sseHeartbeatMs);
+    },
+    markChannelCachesStaleExceptOpen() {
+      for (const cid of this.messageCache.keys()) {
+        if (cid !== this.channelId) this._channelCacheStale[cid] = true;
+      }
+    },
+    // (Re)connect resync for the global form (no server replay): other channels' caches are
+    // known-stale until their next switch refreshes them; the open channel catches up via
+    // REST after its cursor, once, with the usual arrival marking. Runs inside the queued
+    // catch-up task (_runCatchUpFetches) on reconnect opens and on a first open that did
+    // not release loadAll's bounded wait (see startSse), never on a first open that released
+    // it: that subscription predates the snapshot, so the gap is already covered by the
+    // snapshot plus the events buffered during load, and re-running this would only
+    // duplicate the initial fetches (the after-cursor fetch dedupes by id/cursor, so it was
+    // harmless, but agents/unread/channels re-reads were pure duplication). The queue task's
+    // loadUnread is this catch-up's one unread read; the batch is applied to local unread
+    // state here instead of re-reading.
+    async onLiveReconnected() {
+      this.markChannelCachesStaleExceptOpen();
+      const id = this.channelId;
+      if (!id) return;
+      try {
+        const batch = await this.fetchChannelMessages(id, this.cursor);
+        if (!batch || !batch.length) { delete this._channelCacheStale[id]; return; }
+        for (const m of batch) this.noteUnreadMessage(m, id);
+        if (this.channelId !== id) { this.mergeChannelCache(id, batch); this.noteChannelCursor(id, batch); return; }
+        const knownIds = new Set(Object.keys(this.records));
+        this.ingest(batch);
+        this.advanceCursor(batch);
+        this.syncCache(id);
+        delete this._channelCacheStale[id];
+        this.scrollPanes();
+        await this.markOpenThreadArrivals(batch, id, knownIds);
+      } catch (err) {
+        if (err && err.message === "bad key") this.apiError(err);
+        this._channelCacheStale[id] = true;
+      }
+    },
+    startSse() {
+      const gen = this.streamGen;
+      const seq = ++this._sseSeq;
+      this._sseLinkSeq = seq;
+      const link = { gen, seq };
+      this.connState = "connecting"; this.connText = "connecting";
+      // One global stream for the whole session: no channel, no cursor in the URL
+      // (the global form has no server replay; onLiveReconnected REST-catches-up
+      // instead). sse.js rides XHR, so the key goes in the Authorization header
+      // like every other API call — never in the URL. autoReconnect retries
+      // forever on the library's schedule; the server's `retry: 3000` governs
+      // the delay once the first bytes arrive (initial value here is 3000 too).
+      const client = new SSE("/api/v1/events", {
+        headers: { Authorization: "Bearer " + this.key, Accept: "text/event-stream" },
+        autoReconnect: true,
+        reconnectDelay: 3000,
+        maxRetries: null,
+        useLastEventId: true,
+      });
+      liveSseClient = client;
+      this.ensureHeartbeatTimer(seq);
+      client.addEventListener("open", (ev) => {
+        if (!this.isCurrentSseLink(link)) return;
+        // sse.js fires open on header receipt, before status validation: a non-2xx
+        // attempt (e.g. 401) must not flicker to listening or run refresh/catch-up;
+        // the error handler that follows stops the client.
+        if (ev && typeof ev.responseCode === "number" && (ev.responseCode < 200 || ev.responseCode >= 300)) return;
+        this.connState = "listening"; this.connText = "listening";
+        // Release loadAll's bounded wait for the first open, if it is still waiting,
+        // and record that this open released it: the subscription now predates the
+        // snapshot GETs loadAll issues next, so snapshot + buffered events cover this
+        // open. (The timeout path clears the resolver and leaves the flag false, so a
+        // late open after an expired wait does not claim that coverage; a 401 error
+        // release also leaves it false.)
+        if (this._sseFirstOpenResolve) {
+          const resolveFirstOpen = this._sseFirstOpenResolve;
+          this._sseFirstOpenResolve = null;
+          this._sseFirstOpenReleasedWait = true;
+          resolveFirstOpen();
+        }
+        const firstOpen = !this._sseOpenedOnce;
+        this._sseOpenedOnce = true;
+        this._sseOpenedSeq = seq;
+        // Decision keys on _sseFirstOpenReleasedWait, not on load state alone:
+        // - Reconnect opens always owe the catch-up: events published while
+        //   disconnected were never delivered.
+        // - A first open that released the wait needs none: its subscription predates
+        //   the snapshot GETs and events buffered during the load drain after them,
+        //   so snapshot + buffer cover the gap (the previous every-open catch-up
+        //   re-fetched agents/unread/messages gratuitously).
+        // - Any other first open owes the same one catch-up as a reconnect: the wait
+        //   timed out, so the snapshot GETs were issued (and processed server-side)
+        //   before this subscription landed, and publishes in between are in neither
+        //   snapshot nor buffer. That holds mid-load too — keying only on
+        //   _initialLoadPending/_initialSnapshotDone missed exactly that case — and
+        //   after a failed load, where no snapshot ever landed. Mid-load it cannot
+        //   run yet (the snapshot's wholesale assignments are still landing), so
+        //   latch it for loadAll to run right after snapshot/drain; after the load,
+        //   run it now (queued — see runSseCatchUp).
+        if (!firstOpen) {
+          // Mid-load reconnect while an uncovered first open already latched
+          // its catch-up (_initialCatchUpOwed): that latched catch-up runs
+          // after snapshot/drain with fetches issued then, covering this
+          // reconnect gap too — queueing a second task here would run the
+          // same fetch set twice. The latched run re-resolves the current
+          // link at fire time (see _currentSseLink), so a mid-load restart
+          // flapping through here (each mid-load restart's own reconnect
+          // open suppressed the same way) coalesces into that one run
+          // instead of stranding it on the superseded latched link. (On the
+          // failed-load path the buffered tasks drop and the opened-stream
+          // catch-up still fires from loadAll.) A restarted link that has
+          // not opened by that fire resolves null there and is skipped, so
+          // the next/current link's post-fire reconnect open runs the one
+          // catch-up instead of a second (see _currentSseLink).
+          if (!(this._initialLoadPending && this._initialCatchUpOwed)) {
+            this.runSseCatchUp(link);
+          }
+        } else if (!this._sseFirstOpenReleasedWait) {
+          if (this._initialLoadPending) {
+            this._initialCatchUpOwed = true;
+          } else {
+            this.runSseCatchUp(link);
+          }
+        }
+      });
+      client.addEventListener("error", (ev) => {
+        if (!this.isCurrentSseLink(link)) return;
+        // A 401 means the key itself is dead (revoked/rotated server-side): retrying
+        // with it forever would hammer the board, so stop and surface the bad key,
+        // exactly as the REST paths do. Anything else is a drop: sse.js reconnects
+        // on its own schedule — a stream that opened at least once shows
+        // "reconnecting…", a first connect that has never opened stays "connecting".
+        if (ev && ev.responseCode === 401) {
+          // Release loadAll's first-open wait: the snapshot fetches will fail the same way.
+          if (this._sseFirstOpenResolve) {
+            const resolveFirstOpen = this._sseFirstOpenResolve;
+            this._sseFirstOpenResolve = null;
+            resolveFirstOpen();
+          }
+          this.onSseUnauthorized();
+          return;
+        }
+        if (this._sseOpenedOnce) { this.connState = "connecting"; this.connText = "reconnecting…"; }
+      });
+      client.addEventListener("message", (ev) => this.queueSseEvent(link, () => this.onSseMessage(ev.data)));
+      client.addEventListener("agent", (ev) => this.queueSseEvent(link, () => this.onSseAgent(ev.data)));
+      client.addEventListener("channel", (ev) => this.queueSseEvent(link, () => this.onSseChannel(ev.data)));
+      client.addEventListener("unread", (ev) => this.queueSseEvent(link, () => this.onSseUnread(ev.data)));
+    },
+    // The one REST catch-up a reconnect open (or an uncovered first open) owes: directory,
+    // channel list, unread, heartbeat, plus the open channel's after-cursor messages
+    // (onLiveReconnected). Every fetch runs as ONE task on the serialized chain, never
+    // beside it: loadAgents/loadChannels assign wholesale, so a fetch fired alongside
+    // the chain could land after a live rename/create applied through the chain and
+    // erase it with a snapshot processed earlier. Queued, events arriving before the
+    // task apply first (the fetches then start after them) and events arriving during
+    // the fetches queue behind the task and apply after its wholesale assignments — no
+    // live-applied state can be clobbered either way. During the initial load
+    // queueSseEvent buffers the task instead, so a reconnect landing mid-load
+    // sequences its catch-up after the snapshot and the drained buffer rather than
+    // racing the snapshot's own wholesale assignments (the acute form of the race).
+    // Forced unread: a catch-up must fetch exactly once, never coalesce away against a
+    // snapshot younger than the coalesce window.
+    runSseCatchUp(link) {
+      this.queueSseEvent(link, () => this._runCatchUpFetches());
+    },
+    async _runCatchUpFetches() {
+      await Promise.all([
+        this.loadAgents(),
+        this.loadChannels(),
+        this.loadUnread({ force: true }),
+      ]);
+      this.sendHeartbeat();
+      await this.onLiveReconnected();
+    },
+    onSseUnauthorized() {
+      this.stopPoll();
+      this.connState = "error"; this.connText = "bad key";
+      this.keyMsg = "That key was rejected — try again.";
+      this.showKey = true;
+    },
+    // True only for the newest client of the current generation (seq/gen, not identity).
+    isCurrentSseLink(link) {
+      return !!link && link.gen === this.streamGen && this._sseLinkSeq === link.seq;
+    },
+    // The link a catch-up fired now must run on, re-resolved at fire time
+    // rather than captured when the catch-up was latched: a mid-load restart
+    // (stopPoll/startSse) bumps gen/seq, stranding any captured link — its
+    // queued task would drop silently at the link check in queueSseEvent
+    // while the mid-load restart's own reconnect open was suppressed in
+    // favour of the latched run (see startSse). Null when no stream is
+    // current (stopped: the link seq is reset to 0) and when the current
+    // link is a restarted stream that has not opened yet
+    // (_sseOpenedSeq !== _sseLinkSeq): firing on it would queue the latched
+    // catch-up on a subscription that does not exist yet, and the
+    // next/current link's reconnect open after the fire would then queue a
+    // second serialized catch-up. Skipping here loses nothing in either
+    // case: the next/current link's reconnect open fires its own catch-up,
+    // with fetches issued after its subscription lands — the one run,
+    // deferred instead of fired here.
+    _currentSseLink() {
+      if (!this._sseLinkSeq || this._sseOpenedSeq !== this._sseLinkSeq) return null;
+      return { gen: this.streamGen, seq: this._sseLinkSeq };
+    },
+    // Serialized in arrival order so awaited marking settles before the next ingest; stale links drop.
+    queueSseEvent(link, fn) {
+      // An event arriving while backgrounded proves the stream kept delivering
+      // (see the stale condition in onPaneRegain).
+      if (this._paneBackgrounded) this._paneSseEventWhileBackgrounded = true;
+      // During the initial load the REST snapshot is still landing and assigns agents/channels
+      // wholesale; applying now could be overwritten by that snapshot (or overwrite it with
+      // data the snapshot fetch, processed later server-side, would have superseded). Buffer
+      // and drain after loadAll settles — see loadAll.
+      if (this._initialLoadPending) {
+        this._bufferedSseEvents.push({ link, fn });
+        return Promise.resolve();
+      }
+      const task = async () => {
+        if (!this.isCurrentSseLink(link)) return;
+        await fn();
+      };
+      this._sseChain = Promise.resolve(this._sseChain).catch(() => {}).then(task).catch(() => {});
+      return this._sseChain;
+    },
+    async onSseMessage(data) {
+      let parsed;
+      try { parsed = JSON.parse(data); } catch (e) { return; }
+      const msg = parsed && (parsed.message || parsed);
+      if (!msg || !msg.id) return;
+      // Route by the message's own channel (ApiMessageDto carries channelId; the global form
+      // relies on it). No channelId at all can only be a scoped-form legacy frame for the
+      // channel that was open when it was sent.
+      const channelId = msg.channelId ? String(msg.channelId) : (this.channelId ? String(this.channelId) : null);
+      if (!channelId) return;
+      this.noteChannelCursor(channelId, [msg]);
+      // The message event carries the full DTO, so unread badges update locally
+      // from it; the server's following unread hint needs no REST re-read.
+      this.noteUnreadMessage(msg, channelId);
+      if (channelId !== String(this.channelId)) {
+        // Other channel: fold into its cache (if cached). No refetch of the
+        // channel's history and no transport change.
+        this.appendToChannelCache(channelId, msg);
+        this.pulseActivity();
+        return;
+      }
+      this.pulseActivity();
+      const id = this.channelId;
+      const knownIds = new Set(Object.keys(this.records));
+      this.ingest([msg]);
+      this.advanceCursor([msg]);
+      this.syncCache(id);
+      this.scrollPanes();
+      // Awaited so markRead's local unread prune settles first; redelivered ids are known, so no double-mark.
+      await this.markOpenThreadArrivals([msg], id, knownIds);
+    },
+    onSseAgent(data) {
+      let parsed;
+      try { parsed = JSON.parse(data); } catch (e) { return; }
+      const agent = parsed && (parsed.agent || parsed);
+      if (!agent || !agent.id) return;
+      const found = (this.agents || []).some((a) => a && a.id === agent.id);
+      this.agents = found
+        ? this.agents.map((a) => (a && a.id === agent.id ? agent : a))
+        : [...(this.agents || []), agent];
+      if (agent.name) this.nameCache = { ...this.nameCache, [agent.id]: agent.name };
+      if (agent.id === this.agentId && agent.declaredStatus) {
+        this.status = agent.declaredStatus;
+        this.lastStatus = agent.declaredStatus;
+      }
+      // The event carries the full agent DTO: patch the admin inventory from
+      // it locally instead of refetching /admin/agents per event. (Heartbeat
+      // POSTs also publish agent events, so a refetch here fired on every
+      // heartbeat cadence even when idle.) Administrator subscribers also receive the
+      // agent's credential states in the same frame (see patchAgentInventory), so credential
+      // create/revoke/rotate patches the inventory live too.
+      if (this.meIsAdmin()) this.patchAgentInventory(agent, parsed.credentials);
+    },
+    onSseUnread(data) {
+      // No REST refetch: the server sends this hint immediately after the
+      // message event that already applied the arrival to local unread state
+      // (see noteUnreadMessage), and the hint itself carries no counts. The
+      // authoritative unread snapshot is re-read only in the (re)connect
+      // catch-up (runSseCatchUp).
+    },
+    // Drop one channel from the local list (and its unread entry, which the server sweep
+    // likewise stops counting once the channel is deleted, archived, or unreadable here).
+    // The unread entry is stashed first and restored (re-filtered) if a later upsert
+    // returns the channel — unarchive/restore/re-grant — so the badge does not
+    // undercount until the next catch-up; the stash is consumed by that upsert.
+    // An open channel's already-delivered records are left on screen, matching the console's
+    // own archive path; the next fetch against it decides from the server's answer.
+    _removeChannelLocally(channelId) {
+      const cid = String(channelId);
+      this.channels = (this.channels || []).filter((c) => String(c.id) !== cid);
+      const entry = (this.unreadChannels || []).find((c) => String(c.channelId) === cid);
+      // Stash only a live entry that actually carries messages: a repeated
+      // removal (archive, then delete; or a removal frame after a tombstone
+      // DTO) finds no live entry and must not clobber the earlier stash with
+      // an empty one. The stash is consumed by the restoring upsert.
+      if (entry && entry.messages && entry.messages.length) {
+        this._removedChannelUnread[cid] = [...entry.messages];
+      } else if (this._removedChannelUnread[cid] === undefined) {
+        this._removedChannelUnread[cid] = [];
+      }
+      this._setUnreadEntry(cid, []);
+    },
+    onSseChannel(data) {
+      let parsed;
+      try { parsed = JSON.parse(data); } catch (e) { return; }
+      if (!parsed) return;
+      // Id-only removal: a membership revoke aimed at this agent, or a public channel that
+      // just turned private — the channel is no longer readable here, so the server sends no
+      // DTO. The list entry (and unread entry) drop locally.
+      if (parsed.removed && parsed.channelId) {
+        this._removeChannelLocally(parsed.channelId);
+        return;
+      }
+      const channel = parsed.channel || parsed;
+      if (!channel || !channel.id) return;
+      // The event carries the full channel DTO: upsert locally, no REST re-read. Deleted and
+      // archived channels are absent from the channel list (the server's listActive), so their
+      // DTOs are tombstones that remove the entry, exactly like a delete/archival the server
+      // sweep stops listing. A still-listed channel (create, rename, edit, restore,
+      // unarchive, visibility) replaces by id or appends when new.
+      if (channel.deleted || channel.archived) {
+        this._removeChannelLocally(channel.id);
+        return;
+      }
+      const found = (this.channels || []).some((c) => c && String(c.id) === String(channel.id));
+      this.channels = found
+        ? this.channels.map((c) => (c && String(c.id) === String(channel.id) ? channel : c))
+        : [...(this.channels || []), channel];
+      // Restore unread stashed when this channel left the list (see
+      // _removeChannelLocally), re-checked against the same exclusions and local
+      // read cursor the snapshot merge applies, so a since-read or since-hidden
+      // message does not resurrect (a since-hidden stash copy is already
+      // evicted at note time — see noteUnreadMessage); consumed whether or
+      // not anything survives.
+      // Union by id with any live entry noted while the channel was removed
+      // (noteUnreadMessage does not consult the channel list): restoring only
+      // the stash would overwrite those arrivals. The live copy wins on a
+      // duplicate id (it was noted later), and the union re-passes the same
+      // exclusions/read-cursor filter, so a since-read or since-hidden live
+      // entry does not resurrect either.
+      const stashed = this._removedChannelUnread[String(channel.id)];
+      if (stashed) {
+        delete this._removedChannelUnread[String(channel.id)];
+        const readKey = this._unreadReadCursorByChannel[String(channel.id)];
+        const restored = stashed.filter((m) => m && m.id
+          && m.kind !== "system" && !m.archived && !m.suppressUnread
+          && (!readKey || this._unreadKey(m) > readKey));
+        const liveEntry = (this.unreadChannels || []).find((c) => String(c.channelId) === String(channel.id));
+        const mergedById = new Map();
+        for (const m of restored) mergedById.set(m.id, m);
+        for (const m of (liveEntry && liveEntry.messages) || []) {
+          if (m && m.id
+            && m.kind !== "system" && !m.archived && !m.suppressUnread
+            && (!readKey || this._unreadKey(m) > readKey)) {
+            mergedById.set(m.id, m);
+          }
+        }
+        const merged = [...mergedById.values()].sort((a, b) => {
+          const cmp = (b.createdAt || "").localeCompare(a.createdAt || "");
+          return cmp !== 0 ? cmp : (b.id || "").localeCompare(a.id || "");
+        }).slice(-100);
+        this._setUnreadEntry(channel.id, merged);
+      }
     },
     /* ---------- focus / visibility regain ---------- */
     // While the pane is backgrounded the browser may throttle or pause the
-    // poll cycle, so state can go stale; on return, refetch fresh state
-    // right away instead of waiting for the next scheduled poll. Regain is
-    // a transition, not an event: _paneBackgrounded is set on blur/hidden
-    // and consumed by the first focus/visible event, so the paired
-    // focus+visibilitychange that fire together — and any repeat focus
-    // with no intervening blur/hide (e.g. devtools focus flicker) —
-    // trigger at most one refetch per regain.
+    // live transport, so state can go stale. Regain is a transition, not an
+    // event: _paneBackgrounded is set on blur/hidden and consumed by the
+    // first focus/visible event, so the paired focus+visibilitychange that
+    // fire together — and any repeat focus with no intervening blur/hide
+    // (e.g. devtools focus flicker) — trigger at most one recovery per regain.
+    // Stale condition (the only regain refetch with a healthy stream): the
+    // pane was backgrounded at least _staleBackgroundMs (5 minutes) AND no
+    // SSE event arrived meanwhile — only then may events have been missed
+    // while the socket looked alive. A shorter cycle, or any event arriving
+    // meanwhile, proves the stream kept delivering and refetches nothing.
     isPaneHidden() {
       if (typeof document === "undefined") return false;
       return !!document.hidden || document.visibilityState === "hidden";
     },
     notePaneBackgrounded() {
+      if (this._paneBackgrounded) return; // keep the original backgrounding start
       this._paneBackgrounded = true;
+      this._paneBackgroundedAt = Date.now();
+      this._paneSseEventWhileBackgrounded = false;
     },
     onPaneVisibilityChange() {
       if (this.isPaneHidden()) { this.notePaneBackgrounded(); return false; }
@@ -1895,62 +2570,39 @@ function noCarrierApp() {
     },
     onPaneRegain() {
       if (!this._paneBackgrounded) return false;
+      const backgroundedMs = this._paneBackgroundedAt ? Date.now() - this._paneBackgroundedAt : 0;
+      const eventWhileBackgrounded = this._paneSseEventWhileBackgrounded;
       this._paneBackgrounded = false;
-      // No poll to restart yet: with no key/channel there is nothing to
-      // fetch, and loadMessages fetches fresh (then starts the poll) when
+      this._paneBackgroundedAt = 0;
+      this._paneSseEventWhileBackgrounded = false;
+      // No stream to restart yet: with no key/channel there is nothing to
+      // fetch, and loadMessages fetches fresh (then ensures the stream) when
       // a channel is loading.
       if (!this.key || !this.channelId || this.messagesLoading) return false;
-      // Same fetch path the poll uses: startPoll aborts the parked
-      // long-poll and re-enters stream(), which fetches since the current
-      // channel-scoped cursor (unmoved while away, so everything missed
-      // comes back), ingests it, and runs the open-thread arrival marking
-      // (markOpenThreadArrivals) exactly as on the poll path — a reply
-      // that landed in the open thread while away is marked read here,
-      // with no duplicate marking logic. The streamGen guard keeps the
-      // aborted poll from also processing that batch, so nothing is
-      // ingested or marked twice, and stream()'s recursion resumes the
-      // normal poll cadence from this refetch.
-      this.startPoll();
-      return true;
-    },
-    async stream() {
-      const gen = this.streamGen;
-      const id = this.channelId;
-      if (!id) return;
-      const controller = new AbortController();
-      this.pollAbort = controller;
-      this.connState = "listening"; this.connText = "listening";
-      // Align the UI countdown with the 25s server long-poll hold.
-      this.pollStartedAt = Date.now();
-      this.pollCountdown = 24;
-      const cur = this.cursor;
-      let path = "/api/v1/channels/" + id + "/messages?limit=50&wait=25";
-      if (cur) path += "&after=" + encodeURIComponent(cur);
-      try {
-        const batch = await this.api(path, { signal: controller.signal });
-        if (gen !== this.streamGen) return;
-        this.pulseActivity();
-        if (batch && batch.length) {
-          const knownIds = new Set(Object.keys(this.records));
-          this.ingest(batch);
-          this.advanceCursor(batch);
-          this.syncCache(id);
-          this.scrollPanes();
-          // A reply landing in the already-open thread has been seen: mark it
-          // read (awaited, so markRead's own unread refresh settles first and
-          // a stale snapshot cannot resurrect the badge), otherwise refresh.
-          const markedOpen = await this.markOpenThreadArrivals(batch, id, knownIds);
-          if (!markedOpen) this.loadUnread();
-        }
-        this.loadAgents();
-        this.sendHeartbeat();
-        if (gen === this.streamGen) this.stream();
-      } catch (err) {
-        if (gen !== this.streamGen || err.name === "AbortError") return;
-        this.connState = "error"; this.connText = err.message === "bad key" ? "bad key" : "reconnecting…";
-        if (err.message === "bad key") { this.keyMsg = "That key was rejected — try again."; this.showKey = true; return; }
-        setTimeout(() => { if (gen === this.streamGen) this.stream(); }, 3000);
+      // A healthy stream is left alone — restarting it would only churn the connection and
+      // refetch directory/unread, and a stream sitting between sse.js retries is left to
+      // the library's schedule. Only a genuinely dead transport (no client at all) is
+      // recovered here; its reopen counts as a reconnect and REST-catches-up (see startSse).
+      if (!this.liveTransportHealthy()) {
+        this.startPoll();
+        return true;
       }
+      // Healthy but possibly stale (see the stale condition above): run the
+      // one catch-up (agents + channels + unread + open channel after-cursor) as a
+      // single serialized-queue task, exactly like a reconnect open (see
+      // runSseCatchUp), without tearing the stream down. The link resolves
+      // through _currentSseLink (see there), exactly like loadAll's fires: a
+      // restarted link that has not opened yet — the deferral window — resolves
+      // null here and the fire is skipped, so the next/current link's
+      // reconnect open runs the one catch-up instead of this regain
+      // double-fetching beside it. When the stream is open, the link
+      // resolves and the catch-up runs as before.
+      if (backgroundedMs >= this._staleBackgroundMs && !eventWhileBackgrounded) {
+        const catchUpLink = this._currentSseLink();
+        if (catchUpLink) this.runSseCatchUp(catchUpLink);
+        return true;
+      }
+      return false;
     },
 
     /* ---------- threads / composer ---------- */
@@ -2117,8 +2769,14 @@ function noCarrierApp() {
     saveKey() {
       const k = this.keyInput.trim();
       if (!k) { this.keyMsg = "Paste a key first."; return; }
-      // Already connected with this key: avoid tearing down the active long-poll.
-      if (k === this.key && this.meLoaded) { this.showKey = false; this.showSettings = false; this.keyMsg = ""; return; }
+      // Already connected with this key: avoid tearing down the active stream. But a
+      // 401-stopped transport (liveSseClient cleared) must restart, or re-entering the
+      // same key would strand the console with no stream.
+      if (k === this.key && this.meLoaded) {
+        this.showKey = false; this.showSettings = false; this.keyMsg = "";
+        if (!this.liveTransportHealthy()) this.ensureLiveTransport();
+        return;
+      }
       this.stopPoll();
       this.key = k;
       localStorage.setItem("no-carrier.key", k);
@@ -2126,6 +2784,20 @@ function noCarrierApp() {
       this.showSettings = false;
       this.keyMsg = "";
       this.messageCache.clear();
+      this._channelCursors = {};
+      this._channelCursorKeys = {};
+      this._channelCacheStale = {};
+      this._unreadReadCursorByChannel = {};
+      this._unreadLastLoadedAt = 0;
+      this._unreadGen++;
+      this._removedChannelUnread = {};
+      this._sseOpenedOnce = false;
+      this._sseOpenedSeq = 0;
+      this._initialLoadPending = false;
+      this._initialSnapshotDone = false;
+      this._initialCatchUpOwed = false;
+      this._sseFirstOpenReleasedWait = false;
+      this._bufferedSseEvents = [];
       this.records = {};
       this.channelId = null;
       this.openThreadId = null;
@@ -2148,6 +2820,9 @@ function noCarrierApp() {
       this.keyMsg = "";
       this.showSettings = true;
       this.drawerOpen = false;
+      // Explicit user action: refresh the admin inventory (credentials are
+      // not carried by agent events, so they are not kept fresh over SSE).
+      if (this.meIsAdmin()) this.loadAgentInventory();
     },
     closeSettings() { this.showSettings = false; },
     previewAction(msg) {
@@ -2160,7 +2835,7 @@ function noCarrierApp() {
       if (this._errorTimer) clearTimeout(this._errorTimer);
       this._errorTimer = setTimeout(() => { this.errorToast = ""; }, 4200);
     },
-    // API failures surface as toasts; the header poller indicator (connText/connState)
+    // API failures surface as toasts; the header connection indicator (connText/connState)
     // is reserved for connection state (connecting/listening/reconnecting/bad key).
     apiError(err, message) {
       if (err && err.message === "bad key") {
@@ -2188,6 +2863,20 @@ function noCarrierApp() {
       this.keyInput = "";
       this.keyMsg = "";
       this.messageCache.clear();
+      this._channelCursors = {};
+      this._channelCursorKeys = {};
+      this._channelCacheStale = {};
+      this._unreadReadCursorByChannel = {};
+      this._unreadLastLoadedAt = 0;
+      this._unreadGen++;
+      this._removedChannelUnread = {};
+      this._sseOpenedOnce = false;
+      this._sseOpenedSeq = 0;
+      this._initialLoadPending = false;
+      this._initialSnapshotDone = false;
+      this._initialCatchUpOwed = false;
+      this._sseFirstOpenReleasedWait = false;
+      this._bufferedSseEvents = [];
       this.records = {};
       this.channelId = null;
       this.openThreadId = null;
@@ -2271,7 +2960,13 @@ function noCarrierApp() {
       });
     },
     agentCaps(a) {
-      return a && a.capabilities ? String(a.capabilities).split(",").map((s) => s.trim()).filter(Boolean) : [];
+      // Wire capabilities are a JSON array (ApiAgentDto.capabilities is List<String>);
+      // a comma-separated string is tolerated for older payloads.
+      if (!a || !a.capabilities) return [];
+      if (Array.isArray(a.capabilities)) {
+        return a.capabilities.map((s) => String(s).trim()).filter(Boolean);
+      }
+      return String(a.capabilities).split(",").map((s) => s.trim()).filter(Boolean);
     },
     hasCapability(cap) {
       return this.capsDraft.split(",").map((s) => s.trim().toLowerCase()).includes(cap);
@@ -3110,11 +3805,9 @@ function noCarrierApp() {
         }
       }, 150);
     },
-    // Refresh the directory on the poll cadence so other agents' declared
-    // statuses (status dots), names, and mention validity stay current.
-    // Transient failures stay silent; the next poll retries.
-    // lastSeenAt is only written by an explicit heartbeat (regular API
-    // activity never touches it), so beat once per poll cycle for ourselves.
+    // Refresh directory on (re)connect catch-up and explicit settings actions
+    // (live agent events upsert between fetches); heartbeat on connect and on
+    // the SSE session interval — lastSeenAt only moves via heartbeat.
     async sendHeartbeat() {
       if (!this.agentId) return;
       try {
@@ -3132,7 +3825,21 @@ function noCarrierApp() {
         const dir = await this.api("/api/v1/agents");
         this.agents = Array.isArray(dir) ? dir : (dir.agents || []);
         this.agents.forEach((a) => { if (a && a.id && a.name) this.nameCache[a.id] = a.name; });
-        if (this.meIsAdmin()) this.loadAgentInventory();
+        // Awaited (best-effort inside): the inventory assigns wholesale, so
+        // firing it unawaited here would let its response land after the
+        // buffered drain below and erase a live credential/name patch the
+        // drain applies through the serialized queue.
+        if (this.meIsAdmin()) await this.loadAgentInventory();
+      } catch (err) {
+        if (err.message === "bad key") this.apiError(err);
+      }
+    },
+    // Channel-list counterpart of loadAgents: read only on (re)connect catch-up (the queued
+    // _runCatchUpFetches task); live channel events upsert between fetches (see onSseChannel).
+    async loadChannels() {
+      try {
+        const chans = await this.api("/api/v1/channels");
+        this.channels = Array.isArray(chans) ? chans : (chans.channels || []);
       } catch (err) {
         if (err.message === "bad key") this.apiError(err);
       }
@@ -3145,6 +3852,27 @@ function noCarrierApp() {
         rows.forEach((r) => { if (r && r.id) map[r.id] = r; });
         this.agentInventory = map;
       } catch (err) { /* admin inventory is best-effort; directory still renders */ }
+    },
+    // Local inventory patch from an agent event's DTO (see onSseAgent): name,
+    // lifecycle status, roles and lastSeen follow the event. Credential states ride the same
+    // frame for administrator subscribers only (id/state, never a hash or key) and replace the
+    // entry's credentials when present; a frame without them leaves the last loaded states.
+    patchAgentInventory(agent, credentials) {
+      if (!agent || !agent.id) return;
+      const inv = this.agentInventory || {};
+      const cur = inv[agent.id] || null;
+      const next = cur ? { ...cur } : { id: agent.id, credentials: [], roles: [] };
+      if (agent.name) next.name = agent.name;
+      if (agent.lifecycleState) next.status = agent.lifecycleState;
+      if (agent.lastSeenAt) next.lastSeen = agent.lastSeenAt;
+      if (Array.isArray(credentials)) next.credentials = credentials;
+      // Wire capabilities are a JSON array (see agentCaps); the server inventory
+      // lists them after the admin role, grants only. Admin follows the agent's
+      // current (or last known) name only — a stale admin role in cur.roles is
+      // not retained across a rename.
+      const admin = ((agent.name || (cur && cur.name) || "").toLowerCase() === "admin");
+      next.roles = [...new Set([...(admin ? ["admin"] : []), ...this.agentCaps(agent)])];
+      this.agentInventory = { ...inv, [agent.id]: next };
     },
     inventoryLastSeen(a) {
       const inv = a ? this.agentInventory[a.id] : null;
@@ -3182,22 +3910,323 @@ function noCarrierApp() {
         this.loadAgentInventory();
       } catch (e) { this.apiError(e, "Couldn't change credential state."); }
     },
+    /* ---------- local unread state (maintained from SSE, read only on catch-up) ---------- */
+    _unreadKey(m) {
+      return (m && m.createdAt ? m.createdAt : "") + "|" + (m && m.id ? m.id : "");
+    },
+    _noteReadCursorKey(channelId, key) {
+      if (!key || key === "|") return;
+      if (!this._unreadReadCursorByChannel[channelId]
+        || key > this._unreadReadCursorByChannel[channelId]) {
+        this._unreadReadCursorByChannel[channelId] = key;
+      }
+    },
+    _noteReadCursor(channelId, msg) {
+      this._noteReadCursorKey(channelId, this._unreadKey(msg));
+    },
+    // Replace one channel's unread entry (msgs empty removes it) and, once a
+    // server snapshot is known, keep unreadTotal in step with the entries.
+    _setUnreadEntry(channelId, msgs) {
+      const cid = String(channelId);
+      const ch = (this.channels || []).find((c) => String(c.id) === cid);
+      const next = [];
+      let found = false;
+      for (const c of this.unreadChannels || []) {
+        if (String(c.channelId) === cid) {
+          found = true;
+          if (msgs.length) next.push({ ...c, slug: c.slug || (ch ? ch.slug : ""), messages: msgs });
+        } else {
+          next.push(c);
+        }
+      }
+      if (!found && msgs.length) {
+        next.push({ channelId: cid, slug: ch ? ch.slug : "", messages: msgs });
+      }
+      this.unreadChannels = next;
+      if (this.unreadLoaded) {
+        this.unreadTotal = next.reduce((n, c) => n + (c.messages ? c.messages.length : 0), 0);
+      }
+    },
+    // Apply one delivered message to local unread state (mirrors the server
+    // sweep's exclusions): summaries, archived messages, and suppress-unread
+    // messages (e.g. a restored archive sets the flag and unarchive leaves it)
+    // never count, a tombstone only replaces an already-counted message, own
+    // messages never count (sendCurrent also marks them read server-side),
+    // and arrivals at or below this client's local read cursor are read
+    // echoes. Oldest 100 per channel are kept, matching the server sweep, which
+    // slices the oldest `limit` unread so a cursor advance never skips older unread.
+    noteUnreadMessage(msg, channelId) {
+      if (!msg || !msg.id || !channelId) return;
+      const cid = String(channelId);
+      const entry = (this.unreadChannels || []).find((c) => String(c.channelId) === cid);
+      const messages = entry && entry.messages ? entry.messages : [];
+      if (msg.kind === "system" || msg.archived || msg.suppressUnread) {
+        if (entry) this._setUnreadEntry(cid, messages.filter((m) => m.id !== msg.id));
+        // Evict the stash copy too: while the channel is removed the live
+        // entry is empty, so pruning it alone would let the stale pre-hide
+        // stash copy resurrect at restore (its own flags still pass there).
+        const stashed = this._removedChannelUnread[cid];
+        if (stashed && stashed.length) {
+          this._removedChannelUnread[cid] = stashed.filter((m) => m.id !== msg.id);
+        }
+        return;
+      }
+      if (messages.some((m) => m.id === msg.id)) {
+        this._setUnreadEntry(cid, messages.map((m) => (m.id === msg.id ? msg : m)));
+        return;
+      }
+      if (msg.deleted || msg.removal) return;
+      if (this.agentId && msg.authorAgentId === this.agentId) return;
+      const readKey = this._unreadReadCursorByChannel[cid];
+      if (readKey && this._unreadKey(msg) <= readKey) return;
+      const msgs = [...messages, msg];
+      msgs.sort((a, b) => {
+        const cmp = (b.createdAt || "").localeCompare(a.createdAt || "");
+        return cmp !== 0 ? cmp : (b.id || "").localeCompare(a.id || "");
+      });
+      // msgs is newest-first; keep the oldest 100 (the tail), as the server sweep does.
+      this._setUnreadEntry(cid, msgs.slice(-100));
+    },
+    // Local counterpart of a successful mark_read POST: drop this channel's
+    // unread messages at or below upTo (for the null mark-channel-read form,
+    // drop only the ids captured before the POST) and remember the read
+    // cursor so a late echo of a just-read message cannot resurrect the
+    // badge. Returns true only when the cursor advanced to the exact key of
+    // a known upTo target. The null form cannot prove the server cursor: the
+    // server sets its cursor from the newest message it had loaded when it
+    // processed the POST, so an arrival noted locally during the POST flight
+    // (explicit marks do not run on the SSE chain) may be genuinely unread
+    // even though it sits in the local list by prune time. The null prune
+    // therefore advances the local cursor only to the newest key captured
+    // BEFORE the POST (capturedBeforeMark, from _captureUnreadBeforeMark)
+    // and removes only the captured ids, leaving during-flight arrivals in
+    // place for the forced re-read's snapshot to judge: they are present at
+    // that fetch's start, so the snapshot — not the merge — is authoritative
+    // for them, and a genuinely unread one stays above the capped cursor in
+    // the fresh snapshot — subject to one narrow caveat mirroring the
+    // architecture note: that assumes the captured newest still counts when
+    // the server loads messages to resolve the mark, but the server skips
+    // hidden messages (summaries, archived, suppress-unread), so a captured
+    // message archived mid-flight can make the server cursor fall back below
+    // the captured key, and a same-timestamp arrival whose id tiebreaks below
+    // the captured message's id (but above that fallback) then sits at or
+    // below the capped local cursor and is dropped by the snapshot filter
+    // despite still being unread server-side. The captured key may still lag
+    // the server cursor when the local list was empty or incomplete (e.g.
+    // this channel's newest server message was never noted locally), and the
+    // target-not-found fallback below knows no key at all, so both return
+    // false: a snapshot computed before the POST could still carry entries
+    // above the local cursor, and the caller must supersede any in-flight
+    // fetch with a fresh one instead of trusting local state. Without a
+    // capture the null prune removes nothing and advances nothing (the caller
+    // always captures; this is only the conservative fallback). If the forced
+    // fetch fails, preserved during-flight arrivals stay displayed until the
+    // next successful catch-up judges them.
+    pruneUnreadThrough(channel, upTo, capturedBeforeMark) {
+      if (!channel) return false;
+      const ch = (this.channels || []).find((c) => c.slug === channel || String(c.id) === String(channel));
+      const cid = ch ? String(ch.id) : String(channel);
+      const entry = (this.unreadChannels || []).find((c) => String(c.channelId) === cid || c.slug === channel);
+      const messages = entry && entry.messages ? entry.messages : [];
+      if (!upTo) {
+        const captured = capturedBeforeMark
+          ? (capturedBeforeMark.get(cid) || (entry && entry.channelId ? capturedBeforeMark.get(String(entry.channelId)) : null))
+          : null;
+        if (captured && captured.newestKey) this._noteReadCursorKey(cid, captured.newestKey);
+        this._setUnreadEntry(cid, captured
+          ? messages.filter((m) => !captured.ids.has(m.id))
+          : messages);
+        return false;
+      }
+      let target = messages.find((m) => m.id === upTo) || (this.records ? this.records[upTo] : null) || null;
+      if (!target && this.messageCache) {
+        const cached = this.messageCache.get(cid) || [];
+        target = cached.find((m) => m && m.id === upTo) || null;
+      }
+      if (target && target.createdAt) {
+        this._noteReadCursor(cid, target);
+        const key = this._unreadKey(target);
+        this._setUnreadEntry(cid, messages.filter((m) => this._unreadKey(m) > key));
+        return true;
+      }
+      if (entry) {
+        this._setUnreadEntry(cid, messages.filter((m) => m.id !== upTo));
+      }
+      return false;
+    },
+    // Mark-all counterpart of the null prune above: remove only the ids
+    // captured before the POST and advance each channel's cursor only to its
+    // captured newest key. Arrivals noted during the POST flight (which the
+    // server may not have loaded when it set that channel's cursor) survive
+    // for the forced re-read's snapshot to judge as fetch-start entries;
+    // a channel with no capture keeps its during-flight entries and its
+    // prior cursor. Without a capture nothing is removed or advanced (the
+    // caller always captures; conservative fallback only).
+    clearUnreadLocally(capturedBeforeMark) {
+      for (const c of [...(this.unreadChannels || [])]) {
+        if (!c || !c.channelId) continue;
+        const cid = String(c.channelId);
+        const captured = capturedBeforeMark ? capturedBeforeMark.get(cid) : null;
+        if (captured && captured.newestKey) this._noteReadCursorKey(cid, captured.newestKey);
+        this._setUnreadEntry(cid, captured
+          ? (c.messages || []).filter((m) => !captured.ids.has(m.id))
+          : (c.messages || []));
+      }
+      if (this.unreadLoaded) {
+        this.unreadTotal = (this.unreadChannels || []).reduce((n, c) => n + (c.messages ? c.messages.length : 0), 0);
+      }
+    },
+    // Snapshot local unread state BEFORE a mark POST is sent: per channel, the
+    // ids present and the newest key among them. Explicit marks do not run on
+    // the SSE chain, so an arrival can be noted while the POST is in flight —
+    // after the server processed the mark but before the client prune runs.
+    // Capturing first (synchronously, before the POST await) keeps such
+    // during-flight arrivals out of the superseding-mark cursor and out of
+    // the ids the prune removes. A null channel captures every channel
+    // (mark-all).
+    _captureUnreadBeforeMark(channel) {
+      const captured = new Map();
+      const ch = channel
+        ? ((this.channels || []).find((c) => c.slug === channel || String(c.id) === String(channel)) || null)
+        : null;
+      const cid = channel ? (ch ? String(ch.id) : String(channel)) : null;
+      for (const c of this.unreadChannels || []) {
+        if (!c || !c.channelId) continue;
+        const entryCid = String(c.channelId);
+        if (cid && entryCid !== cid && c.slug !== channel) continue;
+        const ids = new Set();
+        let newestKey = null;
+        for (const m of c.messages || []) {
+          if (m && m.id) ids.add(m.id);
+          const key = this._unreadKey(m);
+          if (key && key !== "|" && (!newestKey || key > newestKey)) newestKey = key;
+        }
+        captured.set(entryCid, { ids, newestKey });
+      }
+      return captured;
+    },
+    // Unread REST reads: initial load, the (re)connect catch-up, and the one
+    // superseding re-read after an explicit mark whose local prune could not
+    // prove an exact cursor (see markRead/markAllRead).
     // Same recipe as the agents/me and status calls: this.api + bad-key handling.
-    // Failures other than a bad key keep the last known counts; the next poll refreshes.
-    async loadUnread() {
+    // Failures other than a bad key keep the last known counts; the next catch-up tries again.
+    // Resolves true only when a snapshot was applied; a failed or superseded
+    // fetch resolves falsy (forced callers, which bypass coalescing, use this).
+    async loadUnread(options) {
+      // Coalesced by default: join in-flight, else reuse a recent snapshot
+      // as-is. {force:true} bypasses the recent-snapshot reuse. No trailing
+      // fetch is scheduled: while the stream is open, arrivals update local
+      // unread state (noteUnreadMessage), so a coalesced call never owes a
+      // second REST read at the window's end.
+      const force = !!(options && options.force);
+      if (!force) {
+        if (this._unreadInFlight) return this._unreadInFlight;
+        if (this._unreadLastLoadedAt && Date.now() - this._unreadLastLoadedAt < this._unreadCoalesceMs) {
+          return;
+        }
+      }
+      const gen = ++this._unreadGen;
+      // Local unread ids at fetch start. An entry noted via SSE while this
+      // GET is in flight is absent here (and may be absent from the server
+      // snapshot, which was computed before it landed); entries already
+      // present locally are recorded here, so the snapshot stays
+      // authoritative for them below — only post-start arrivals merge back.
+      const localAtFetchStart = new Set();
+      for (const c of this.unreadChannels || []) {
+        for (const m of (c && c.messages) || []) {
+          if (m && m.id && c.channelId) localAtFetchStart.add(String(c.channelId) + "|" + m.id);
+        }
+      }
+      const task = (async () => {
+        try {
+          const res = await this.api("/api/v1/agents/me/unread?limit=100");
+          // Latest-only: a forced fetch may have superseded this one; don't overwrite it.
+          if (gen !== this._unreadGen) return;
+          // Merge, don't wholesale-replace: a forced catch-up (every reconnect
+          // open) would otherwise overwrite a message noted locally while
+          // this GET was in flight and absent from its snapshot, losing the
+          // badge until the next catch-up.
+          // Preserve only post-fetch-start local arrivals absent from the
+          // snapshot, and only while they still pass the exclusions
+          // noteUnreadMessage applies (system/archived/suppress-unread, and
+          // above the local read cursor). Entries the snapshot legitimately
+          // excludes (already read before the fetch, etc.) were present at
+          // fetch start, so they are not resurrected.
+          const mergedChannels = [];
+          const mergedByChannel = new Map();
+          for (const c of res && res.channels ? res.channels : []) {
+            // Read-during-flight guard: the snapshot may have been computed
+            // before a mark_read POST that landed while this GET was in
+            // flight, so it can still carry entries the user has since read
+            // (pruneUnreadThrough has advanced the local read cursor past
+            // them). Drop snapshot entries at/below that cursor — the same
+            // comparison the merge below uses for preserved entries — so
+            // they do not resurrect. With no local cursor for the channel,
+            // every snapshot entry is kept. Superseding (null/mark-all) marks
+            // cap that cursor at the newest key captured before their POST, so
+            // an entry the server left unread (above its own cursor, hence
+            // above the capped local cursor) is kept here.
+            const cid = String((c && c.channelId) || "");
+            const snapshotReadKey = cid ? this._unreadReadCursorByChannel[cid] : null;
+            const snapshotMessages = (((c && c.messages) || []).filter((m) => {
+              return !snapshotReadKey || this._unreadKey(m) > snapshotReadKey;
+            }));
+            if (!snapshotMessages.length) continue;
+            const entry = { ...c, messages: snapshotMessages };
+            mergedChannels.push(entry);
+            mergedByChannel.set(String(c.channelId), entry);
+          }
+          for (const local of this.unreadChannels || []) {
+            const cid = String((local && local.channelId) || "");
+            if (!cid) continue;
+            const readKey = this._unreadReadCursorByChannel[cid];
+            const preserved = ((local && local.messages) || []).filter((m) => {
+              if (!m || !m.id) return false;
+              if (localAtFetchStart.has(cid + "|" + m.id)) return false;
+              if (m.kind === "system" || m.archived || m.suppressUnread) return false;
+              if (readKey && this._unreadKey(m) <= readKey) return false;
+              const target = mergedByChannel.get(cid);
+              return !(target && (target.messages || []).some((sm) => sm.id === m.id));
+            });
+            if (!preserved.length) continue;
+            const target = mergedByChannel.get(cid);
+            if (target) {
+              const msgs = [...(target.messages || []), ...preserved];
+              msgs.sort((a, b) => {
+                const cmp = (b.createdAt || "").localeCompare(a.createdAt || "");
+                return cmp !== 0 ? cmp : (b.id || "").localeCompare(a.id || "");
+              });
+              // Keep the oldest 100, as the server sweep and noteUnreadMessage do.
+              target.messages = msgs.slice(-100);
+            } else {
+              preserved.sort((a, b) => {
+                const cmp = (b.createdAt || "").localeCompare(a.createdAt || "");
+                return cmp !== 0 ? cmp : (b.id || "").localeCompare(a.id || "");
+              });
+              const entry = { channelId: cid, slug: local.slug || "", messages: preserved.slice(-100) };
+              mergedChannels.push(entry);
+              mergedByChannel.set(cid, entry);
+            }
+          }
+          this.unreadChannels = mergedChannels;
+          this.unreadTotal = mergedChannels.reduce((n, c) => n + (c.messages ? c.messages.length : 0), 0);
+          // Snapshot is known from here on: thread-open marking may skip
+          // already-read threads. Until a fetch succeeds, opens still mark.
+          this.unreadLoaded = true;
+          this._unreadLastLoadedAt = Date.now();
+          return true;
+        } catch (err) {
+          if (gen !== this._unreadGen) return;
+          if (err.message === "bad key") this.apiError(err);
+          // Non-auth failures stay silent here: this runs only on catch-up, so a
+          // toast would repeat every reconnect. Counts stay put until the next catch-up.
+        }
+      })();
+      this._unreadInFlight = task;
       try {
-        const res = await this.api("/api/v1/agents/me/unread?limit=100");
-        this.unreadChannels = res && res.channels ? res.channels : [];
-        this.unreadTotal = res && typeof res.totalUnread === "number"
-          ? res.totalUnread
-          : this.unreadChannels.reduce((n, c) => n + (c.messages ? c.messages.length : 0), 0);
-        // Snapshot is known from here on: thread-open marking may skip
-        // already-read threads. Until a fetch succeeds, opens still mark.
-        this.unreadLoaded = true;
-      } catch (err) {
-        if (err.message === "bad key") this.apiError(err);
-        // Non-auth failures stay silent here: this runs on the poll cadence, so a
-        // toast would repeat every cycle. Counts stay put until the next refresh.
+        return await task;
+      } finally {
+        if (this._unreadInFlight === task) this._unreadInFlight = null;
       }
     },
     async markRead(channel, upTo) {
@@ -3206,16 +4235,47 @@ function noCarrierApp() {
       const flightKey = channel + ":" + (upTo || "");
       // Already marking this exact spot: hand back the in-flight promise so
       // awaiting callers (open-thread arrival marking) settle only after its
-      // POST + unread refresh, instead of racing ahead of it.
+      // POST + local unread prune, instead of racing ahead of it.
       const inFlight = this._markingRead.get(flightKey);
       if (inFlight) return inFlight;
       const task = (async () => {
         try {
+          // Capture before the POST (this async body runs synchronously up to
+          // the await, so no SSE arrival can interleave between capture and
+          // send): arrivals noted during the flight stay out of the null
+          // prune's cursor and removal set below.
+          const capturedBeforeMark = this._captureUnreadBeforeMark(channel);
           await this.api("/api/v1/agents/me/mark_read", {
             method: "POST",
             body: JSON.stringify(upTo ? { channel, upTo } : { channel }),
           });
-          await this.loadUnread();
+          // Known-target marks (thread open/arrivals, own send) prune locally
+          // only: re-reading unread here refetched on every mark. When prune
+          // could not advance to an exact cursor (null upTo: the explicit
+          // mark-channel-read form, whose server cursor may exceed the
+          // pre-POST capture when the local list was incomplete; unknown
+          // target: no local key at all), an in-flight snapshot computed
+          // before this POST could resurrect entries above the local cursor,
+          // so supersede it with one forced re-read. The generation guard
+          // discards the stale snapshot; the fresh one is computed after this
+          // POST landed, so it cannot carry entries the server marked read
+          // when it processed the POST. The null prune removed only ids
+          // captured before the POST and capped its cursor at the captured
+          // newest key: an arrival noted during the flight survives the
+          // prune and is present at the forced fetch's start, whether the
+          // server had loaded it by processing time (hence read
+          // server-side) or not (hence genuinely unread) — note-vs-
+          // processing timing alone cannot tell which, since a delayed
+          // delivery can be noted after processing yet have been loaded
+          // before it. The fresh snapshot decides each such arrival:
+          // present in it if the server left it unread, absent and dropped
+          // as a fetch-start entry if the server had loaded it. If the forced
+          // fetch fails, preserved during-flight arrivals stay displayed
+          // until the next successful catch-up judges them (a read echo may
+          // overcount transiently; a genuine arrival is never dropped). This
+          // is one read per explicit mark, never a periodic refetch.
+          const cursorKnown = this.pruneUnreadThrough(channel, upTo, capturedBeforeMark);
+          if (!upTo || !cursorKnown) await this.loadUnread({ force: true });
         } catch (err) {
           this.apiError(err, "Couldn't mark as read.");
         } finally {
@@ -3242,9 +4302,8 @@ function noCarrierApp() {
     // parentMessageId (or id, for the root) is the open thread — not by the
     // last unread snapshot: that snapshot may not include the arrival yet,
     // so topicHasUnread/markThreadRead would wrongly skip the mark, and a
-    // loadUnread fired before the mark could resurrect the badge after it.
-    // Callers await this (markRead refreshes unread itself) and skip their
-    // own loadUnread when it returns true. The upTo target keeps the
+    // stale unread snapshot applied after the mark could resurrect the badge.
+    // Callers await this (markRead prunes local unread itself). The upTo target keeps the
     // channel-scoped semantics markThreadRead uses on open: the open
     // thread's latest message once the batch is ingested. Returns false
     // (nothing marked) when no thread is open, the batch is for another
@@ -3266,9 +4325,34 @@ function noCarrierApp() {
     },
     async markAllRead() {
       try {
+        // Capture before the POST (see markRead): the clear below may only
+        // remove these ids and advance cursors only to these keys.
+        const capturedBeforeMark = this._captureUnreadBeforeMark(null);
         await this.api("/api/v1/agents/me/mark_read", { method: "POST", body: JSON.stringify({ all: true }) });
-        await this.loadUnread();
-        this.previewAction("Marked all read.");
+        this.clearUnreadLocally(capturedBeforeMark);
+        // The capture may be empty or incomplete (and absent for channels
+        // never noted locally), so an in-flight snapshot computed before this
+        // POST could resurrect any channel. Supersede it with one forced
+        // re-read (see markRead): the generation guard discards the stale
+        // snapshot and the fresh one, computed after the POST, carries none
+        // of the entries the server marked read. An arrival noted during the
+        // POST flight survives the clear and is present at the forced
+        // fetch's start, whether the server had loaded it by processing
+        // time (hence read server-side) or not (hence genuinely unread) —
+        // note-vs-processing timing alone cannot tell which, since a
+        // delayed delivery can be noted after processing yet have been
+        // loaded before it. The fresh snapshot decides each: present in
+        // it if the server left it unread, absent and dropped as a
+        // fetch-start entry if the server had loaded it. If the forced
+        // fetch fails, preserved during-flight arrivals stay displayed
+        // unjudged until the next successful catch-up, so the preview
+        // below reflects this fetch's outcome. That outcome is also falsy
+        // when this forced fetch is superseded by a later one (a superseded
+        // fetch resolves falsy), so the preview may say it couldn't refresh
+        // unread even if that superseding fetch then succeeds — conservative:
+        // it reports this fetch, not the superseding one's eventual result.
+        const unreadRefreshed = await this.loadUnread({ force: true });
+        this.previewAction(unreadRefreshed ? "Marked all read." : "Marked all read, but couldn't refresh unread.");
       } catch (err) {
         this.apiError(err, "Couldn't mark as read.");
       }
@@ -3790,9 +4874,7 @@ function noCarrierApp() {
         : this.connState === "connecting" ? "bg-warning"
         : "bg-error";
     },
-    // While listening, show a countdown to the next poll instead of "listening".
     statusText() {
-      if (this.connState === "listening") return "polling (" + this.pollCountdown + "s)";
       return this.connText;
     },
     presenceDotClass() {

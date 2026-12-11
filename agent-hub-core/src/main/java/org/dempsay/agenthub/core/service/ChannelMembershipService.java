@@ -13,8 +13,10 @@ import org.dempsay.aether.api.store.AetherPersisted;
 import org.dempsay.aether.api.store.UpdateOptions;
 import org.dempsay.agenthub.api.model.ChannelMembershipDto;
 import org.dempsay.agenthub.api.model.ChannelMembershipDtoStore;
+import org.dempsay.agenthub.core.port.ChannelChange;
 import org.dempsay.agenthub.core.port.ChannelMembershipPort;
 import org.dempsay.agenthub.core.port.MembershipChange;
+import org.dempsay.agenthub.core.port.NotificationPort;
 import org.dempsay.agenthub.core.port.Outcome;
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
 
@@ -36,6 +38,7 @@ public final class ChannelMembershipService implements ChannelMembershipPort {
             .thenComparing((final var row) -> row.metadata().id());
 
     private final ChannelMembershipDtoStore store;
+    private final NotificationPort notifications;
     private final Object lock = new Object();
 
     /**
@@ -44,7 +47,19 @@ public final class ChannelMembershipService implements ChannelMembershipPort {
      * @param store membership store
      */
     public ChannelMembershipService(final ChannelMembershipDtoStore store) {
+        this(store, new NoOpNotificationPort());
+    }
+
+    /**
+     * Creates the service with a channel-change notification sink.
+     *
+     * @param store membership store
+     * @param notifications sink notified after a successful grant, role change, or revoke,
+     *                      narrowed to the affected agent; null means no notifications
+     */
+    public ChannelMembershipService(final ChannelMembershipDtoStore store, final NotificationPort notifications) {
         this.store = store;
+        this.notifications = notifications == null ? new NoOpNotificationPort() : notifications;
     }
 
     @Override
@@ -74,9 +89,11 @@ public final class ChannelMembershipService implements ChannelMembershipPort {
             if (found.response().isEmpty()) {
                 final var created = store.create((final var e) -> { }, AetherPrincipal.system(),
                         new ChannelMembershipDto(channelId, agentId.toString(), role, actorAgentId, null, null));
-                return created.wasError()
-                        ? Outcome.fail(INTERNAL, "Failed to add the member")
-                        : Outcome.ok(new MembershipChange(created.response(), null, true));
+                if (created.wasError()) {
+                    return Outcome.fail(INTERNAL, "Failed to add the member");
+                }
+                notifications.notifyChannelChanged(new ChannelChange(channelId, agentId.toString(), false));
+                return Outcome.ok(new MembershipChange(created.response(), null, true));
             }
             final var current = found.response().get();
             final var previous = current.resource().role();
@@ -85,9 +102,11 @@ public final class ChannelMembershipService implements ChannelMembershipPort {
             }
             final var updated = store.update((final var e) -> { }, AetherPrincipal.system(), current.metadata().id(),
                     current.resource().withRole(role), current.metadata().version(), UpdateOptions.defaults());
-            return updated.wasError()
-                    ? Outcome.fail(INTERNAL, "Failed to change the member's role")
-                    : Outcome.ok(new MembershipChange(updated.response(), previous, false));
+            if (updated.wasError()) {
+                return Outcome.fail(INTERNAL, "Failed to change the member's role");
+            }
+            notifications.notifyChannelChanged(new ChannelChange(channelId, agentId.toString(), false));
+            return Outcome.ok(new MembershipChange(updated.response(), previous, false));
         }
     }
 
@@ -105,9 +124,11 @@ public final class ChannelMembershipService implements ChannelMembershipPort {
             final var updated = store.update((final var e) -> { }, AetherPrincipal.system(), current.metadata().id(),
                     current.resource().revoke(Instant.now().toString(), actorAgentId), current.metadata().version(),
                     UpdateOptions.defaults());
-            return updated.wasError()
-                    ? Outcome.fail(INTERNAL, "Failed to remove the member")
-                    : Outcome.ok(new MembershipChange(updated.response(), current.resource().role(), false));
+            if (updated.wasError()) {
+                return Outcome.fail(INTERNAL, "Failed to remove the member");
+            }
+            notifications.notifyChannelChanged(new ChannelChange(channelId, agentId.toString(), false));
+            return Outcome.ok(new MembershipChange(updated.response(), current.resource().role(), false));
         }
     }
 

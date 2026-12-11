@@ -242,15 +242,25 @@ public class MessageService implements MessagePort {
     @Override
     public Outcome<AetherPersisted<MessageDto>> redact(final UUID messageId, final String redactedByAgentId,
             final String redactedAt) {
-        return access.exclusive(() -> remove(messageId, null, redactedByAgentId, redactedAt,
+        final var removed = access.exclusive(() -> remove(messageId, null, redactedByAgentId, redactedAt,
                 MessageDto.REMOVAL_REDACTED));
+        if (removed.succeeded()) {
+            // After the lock, like a post: listeners learn the tombstone so live readers can
+            // replace the body they already hold instead of waiting for a fresh read.
+            notifyPosted(removed.value());
+        }
+        return removed;
     }
 
     @Override
     public Outcome<AetherPersisted<MessageDto>> retract(final UUID messageId, final String authorAgentId,
             final String retractedAt) {
-        return access.exclusive(() -> remove(messageId, authorAgentId, authorAgentId, retractedAt,
+        final var removed = access.exclusive(() -> remove(messageId, authorAgentId, authorAgentId, retractedAt,
                 MessageDto.REMOVAL_RETRACTED));
+        if (removed.succeeded()) {
+            notifyPosted(removed.value());
+        }
+        return removed;
     }
 
     private Outcome<AetherPersisted<MessageDto>> remove(final UUID messageId, final String requiredAuthorId,

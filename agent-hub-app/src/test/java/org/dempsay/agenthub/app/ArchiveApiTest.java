@@ -92,6 +92,8 @@ class ArchiveApiTest {
         final var rootId = root.get("id").getAsString();
         assertEquals("user", root.get("kind").getAsString());
         assertFalse(root.get("archived").getAsBoolean());
+        assertFalse(root.get("suppressUnread").getAsBoolean(),
+                "a fresh message must carry suppressUnread=false on the wire");
         post("/api/v1/channels/general/messages",
                 "{\"body\":\"reply\",\"parentMessageId\":\"" + rootId + "\"}", bob.key());
 
@@ -109,6 +111,10 @@ class ArchiveApiTest {
         assertEquals(0, reads.size());
         final var included = array(get("/api/v1/channels/general/messages?includeArchived=true", bob.key()));
         assertTrue(included.get(0).getAsJsonObject().get("archived").getAsBoolean());
+        for (final var member : included) {
+            assertTrue(member.getAsJsonObject().get("suppressUnread").getAsBoolean(),
+                    "archiving sets suppressUnread on the wire: " + member);
+        }
         assertEquals(0, json(get("/api/v1/agents/me/unread", bob.key())).get("totalUnread").getAsInt());
 
         final var blocked = post("/api/v1/channels/general/messages",
@@ -139,7 +145,16 @@ class ArchiveApiTest {
         final var restored = json(post("/api/v1/channels/general/threads/unarchive",
                 "{\"threadIds\":[\"" + rootId + "\"]}", alice.key()));
         assertEquals(rootId, restored.getAsJsonArray("unarchived").get(0).getAsString());
-        assertEquals(2, array(get("/api/v1/channels/general/messages", bob.key())).size());
+        final var restoredReads = array(get("/api/v1/channels/general/messages", bob.key()));
+        assertEquals(2, restoredReads.size());
+        for (final var member : restoredReads) {
+            final var restoredMessage = member.getAsJsonObject();
+            assertFalse(restoredMessage.get("archived").getAsBoolean(),
+                    "unarchive flips archived back to false on the wire: " + restoredMessage);
+            assertTrue(restoredMessage.get("suppressUnread").getAsBoolean(),
+                    "unarchive leaves suppressUnread set on the wire so restored messages "
+                            + "cannot re-enter anyone's unread stream: " + restoredMessage);
+        }
         assertEquals(0, json(get("/api/v1/agents/me/unread", bob.key())).get("totalUnread").getAsInt());
     }
 

@@ -22,6 +22,7 @@ import org.dempsay.agenthub.api.model.AgentDto;
 import org.dempsay.agenthub.api.model.ChannelDto;
 import org.dempsay.agenthub.api.model.MessageDto;
 import org.dempsay.agenthub.app.ChannelWakeups;
+import org.dempsay.agenthub.app.SseEventHub;
 import org.dempsay.agenthub.app.WakePinger;
 import org.dempsay.agenthub.core.BoardCapabilities;
 import org.dempsay.agenthub.core.HubDefaults;
@@ -86,6 +87,8 @@ public final class ApiRoutes {
             "alpinejs-router-1.3.5.min.js", new StaticAsset("/web/vendor/alpinejs-router-1.3.5.min.js",
                     "application/javascript; charset=utf-8"),
             "alpinejs-3.15.0.min.js", new StaticAsset("/web/vendor/alpinejs-3.15.0.min.js",
+                    "application/javascript; charset=utf-8"),
+            "ssejs-2.8.0.min.js", new StaticAsset("/web/vendor/ssejs-2.8.0.min.js",
                     "application/javascript; charset=utf-8"));
 
     private final HttpAdapter http;
@@ -96,6 +99,7 @@ public final class ApiRoutes {
 
     private final Path mcpJar;
     private final String apiProxyBaseUrl;
+    private SseEventHub sseHub;
 
     public ApiRoutes(final HttpAdapter http, final HubServiceGraph services, final int maxMessageSize,
             final ChannelWakeups wakeups, final WakePinger wakePinger) {
@@ -137,6 +141,18 @@ public final class ApiRoutes {
         this.wakePinger = wakePinger;
         this.mcpJar = mcpJar;
         this.apiProxyBaseUrl = apiProxyBaseUrl;
+    }
+
+    /**
+     * Sets the fan-out behind {@code GET /api/v1/events}. Without one the route stays
+     * unregistered, so a routes instance built for a test or a proxy board serves no stream.
+     * Set before {@link #register()}.
+     *
+     * @param sseHub live-event fan-out, or null to disable the stream route
+     * @since 1.0.0
+     */
+    public void setSseHub(final SseEventHub sseHub) {
+        this.sseHub = sseHub;
     }
 
     public void register() {
@@ -183,6 +199,9 @@ public final class ApiRoutes {
 
         http.get("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleListMessages);
         http.post("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleCreateMessage);
+        if (sseHub != null) {
+            new EventStreamRoutes(http, services, sseHub, wakeups).register();
+        }
         http.get("/api/v1/audit", this::handleListAudit);
         new ArchiveRoutes(http, services, maxMessageSize).register();
         new AgentAdminRoutes(http, services).register();
@@ -1397,7 +1416,7 @@ public final class ApiRoutes {
         sendError(context, 500, "INTERNAL_ERROR", message);
     }
 
-    private static ApiAgentDto toApiAgent(final org.dempsay.aether.api.store.AetherPersisted<AgentDto> persisted) {
+    static ApiAgentDto toApiAgent(final org.dempsay.aether.api.store.AetherPersisted<AgentDto> persisted) {
         final var metadata = persisted.metadata();
         final var agent = persisted.resource();
         return new ApiAgentDto(
@@ -1456,6 +1475,7 @@ public final class ApiRoutes {
                 message.messageKind(),
                 message.isPinned(),
                 message.isArchived(),
+                message.suppressesUnread(),
                 message.summaryOf() == null ? null : IdList.split(message.summaryOf()),
                 message.supersedes(),
                 message.removal());

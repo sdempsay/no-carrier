@@ -11,6 +11,8 @@ import java.util.UUID;
  * @param removal {@code redacted} or {@code retracted} on a tombstone made by those actions, else null
  * @param cursor opaque pagination position for this message; pass it back as the
  *        {@code before} or {@code after} query parameter to resume reading around it
+ * @param suppressUnread when true, unread sweeps skip this message (summaries included);
+ *        stays set after unarchive, so restored messages do not re-enter anyone's unread stream
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -31,6 +33,7 @@ public record ApiMessageDto(
         @SerializedName("kind") String kind,
         @SerializedName("pinned") boolean pinned,
         @SerializedName("archived") boolean archived,
+        @SerializedName("suppressUnread") boolean suppressUnread,
         @SerializedName("summaryOf") List<String> summaryOf,
         @SerializedName("supersedes") String supersedes,
         @SerializedName("removal") String removal) {

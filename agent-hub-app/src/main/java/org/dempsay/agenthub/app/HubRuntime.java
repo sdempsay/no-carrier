@@ -26,14 +26,16 @@ public final class HubRuntime implements AutoCloseable {
     private final String bootstrapAdminKey;
     private final WakePinger wakePinger;
     private final HubServiceGraph graph;
+    private final SseEventHub sseHub;
 
     private HubRuntime(final AppConfig config, final HttpAdapter http, final String bootstrapAdminKey,
-            final WakePinger wakePinger, final HubServiceGraph graph) {
+            final WakePinger wakePinger, final HubServiceGraph graph, final SseEventHub sseHub) {
         this.graph = graph;
         this.config = config;
         this.http = http;
         this.bootstrapAdminKey = bootstrapAdminKey;
         this.wakePinger = wakePinger;
+        this.sseHub = sseHub;
     }
 
     /**
@@ -52,9 +54,10 @@ public final class HubRuntime implements AutoCloseable {
         final var wakeups = new ChannelWakeups();
         final var pinger = new WakePinger();
         final var notifier = new AgentWakeNotifier(pinger, wakeups);
+        final var sseHub = new SseEventHub();
         final var graph = HubServiceFactory.create(config.persistent(), config.dataDir(),
                 config.pbkdf2Iterations(),
-                new CompositeNotificationPort(notifier, new WakeupNotificationPort(wakeups)));
+                new CompositeNotificationPort(notifier, new WakeupNotificationPort(wakeups), sseHub));
         notifier.attach(graph);
         pinger.attach(graph.wakeSettings(), graph.channelAccess());
         final var migration = graph.wakeSettings().migrateChannelKeys();
@@ -83,14 +86,20 @@ public final class HubRuntime implements AutoCloseable {
                     + " administrator key and keeping the existing key");
         }
 
-        new ApiRoutes(http, graph, config.maxMessageSize(), wakeups, pinger, config.mcpJar(),
-                config.apiProxyBaseUrl()).register();
+        final var routes = new ApiRoutes(http, graph, config.maxMessageSize(), wakeups, pinger, config.mcpJar(),
+                config.apiProxyBaseUrl());
+        routes.setSseHub(sseHub);
+        routes.register();
         http.start();
-        return new HubRuntime(config, http, adminKey, pinger, graph);
+        return new HubRuntime(config, http, adminKey, pinger, graph, sseHub);
     }
 
     HubServiceGraph graph() {
         return graph;
+    }
+
+    SseEventHub sseHub() {
+        return sseHub;
     }
 
     public int port() {
