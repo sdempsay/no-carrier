@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -214,9 +215,14 @@ class AgentHubMcpStdioTest {
     }
 
     private static String read(final BufferedReader reader) {
-        final var line = ExceptionalSupplier.of(reader::readLine).execute();
-        assertTrue(line.wasNoError());
-        assertNotNull(line.response(), "stdio session closed before the response arrived");
+        final var failure = new AtomicReference<Exception>();
+        final var line = ExceptionalSupplier.of(reader::readLine).with(failure::set).execute();
+        if (line.wasError()) {
+            final var cause = failure.get();
+            throw cause == null
+                    ? new AssertionError("stdio session closed before the response arrived (end of stream)")
+                    : new AssertionError("stdio read failed: " + cause, cause);
+        }
         return line.response();
     }
 
