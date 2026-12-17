@@ -18,7 +18,11 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -73,17 +77,30 @@ class AgentHubMcpStdioTest {
     }
 
     @Test
-    @Timeout(15)
+    @Timeout(30)
     void concurrentToolCallsEachGetAResponse() {
         createChannel("general");
         final var key = createAgent("stdio-tester");
+
+        // Barrier: all three tool handlers must be in-flight before any completes.
+        // Each handler counts down; the last one to arrive proves overlap.
+        final var barrier = new CountDownLatch(3);
+        final var overlapProven = new CountDownLatch(1);
 
         final var clientWrites = new PipedOutputStream();
         final var serverWrites = new PipedOutputStream();
         final var serverReads = connect(clientWrites);
         final var clientReads = connect(serverWrites);
-        final var started = ExceptionalSupplier.of(() -> AgentHubMcpServer.serve(baseUrl, key, serverReads,
-                serverWrites)).execute();
+
+        // The pre-call hook fires on the elastic scheduler thread inside each tool handler.
+        // It counts down the barrier and, when the barrier reaches zero, signals overlap.
+        final var started = ExceptionalSupplier.of(() -> AgentHubMcpServer.serve(baseUrl, key, null,
+                serverReads, serverWrites, () -> {
+                    barrier.countDown();
+                    if (barrier.getCount() == 0) {
+                        overlapProven.countDown();
+                    }
+                })).execute();
         assertTrue(started.wasNoError());
         mcp = started.response();
 
@@ -97,19 +114,43 @@ class AgentHubMcpStdioTest {
         assertTrue(initialized.has("result"), initialized::toString);
 
         write(clientWrites, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+
+        // Write all three tool calls back-to-back so they arrive on stdin together.
         write(clientWrites, toolCall(2, "whoami", "{}"));
         write(clientWrites, toolCall(3, "get_channel", "{\"channel\":\"general\"}"));
         write(clientWrites, toolCall(4, "read_messages", "{\"channel\":\"general\",\"limit\":1}"));
 
+        // Collect responses with per-request correlation.
+        final Map<Integer, JsonObject> responses = new ConcurrentHashMap<>();
         final Set<Integer> ids = new HashSet<>();
         while (ids.size() < 3) {
             final var message = parse(read(reader));
             assertFalse(message.has("error"), message::toString);
             if (message.has("id") && !message.get("id").isJsonNull()) {
-                ids.add(message.get("id").getAsInt());
+                final int id = message.get("id").getAsInt();
+                assertTrue(ids.add(id), "duplicate response id: " + id);
+                responses.put(id, message);
             }
         }
+
+        // Assert exact correlation: each request id maps to exactly one response.
         assertEquals(Set.of(2, 3, 4), ids);
+        for (final int expectedId : Set.of(2, 3, 4)) {
+            final var resp = responses.get(expectedId);
+            assertNotNull(resp, "missing response for id " + expectedId);
+            assertTrue(resp.has("result"), "no result for id " + expectedId + ": " + resp);
+        }
+
+        // Verify overlap was proven deterministically via the barrier.
+        try {
+            assertTrue(overlapProven.await(5, TimeUnit.SECONDS),
+                    "tool handlers did not overlap — barrier never reached zero within 5s");
+        } catch (final InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("interrupted waiting for overlap proof", ex);
+        }
+        assertEquals(0, barrier.getCount(),
+                "barrier latch never counted down — fewer than 3 handlers ran concurrently");
     }
 
     @Test

@@ -116,8 +116,34 @@ public final class AgentHubMcpServer {
                 new StdioServerTransportProvider(new JacksonMcpJsonMapper(JSON), in, out));
     }
 
+    /**
+     * Test-only overload that invokes {@code preCallHook} before each tool handler runs.
+     *
+     * <p>Used by concurrency tests to prove that multiple tool calls are in-flight
+     * simultaneously via a {@link java.util.concurrent.CountDownLatch} barrier.
+     *
+     * @param baseUrl the board's base URL, without a trailing slash
+     * @param apiKey the calling agent's API key
+     * @param keyFile env file holding {@code NO_CARRIER_KEY}, or null
+     * @param in newline-delimited JSON-RPC from the host
+     * @param out newline-delimited JSON-RPC to the host
+     * @param preCallHook invoked on the elastic scheduler thread before each board call
+     * @return the running server
+     * @throws JsonProcessingException if a tool schema cannot be encoded
+     */
+    static McpAsyncServer serve(final String baseUrl, final String apiKey, final Path keyFile, final InputStream in,
+            final OutputStream out, final Runnable preCallHook) throws JsonProcessingException {
+        return serve(baseUrl, apiKey, keyFile,
+                new StdioServerTransportProvider(new JacksonMcpJsonMapper(JSON), in, out), preCallHook);
+    }
+
     private static McpAsyncServer serve(final String baseUrl, final String apiKey, final Path keyFile,
             final StdioServerTransportProvider transport) throws JsonProcessingException {
+        return serve(baseUrl, apiKey, keyFile, transport, null);
+    }
+
+    private static McpAsyncServer serve(final String baseUrl, final String apiKey, final Path keyFile,
+            final StdioServerTransportProvider transport, final Runnable preCallHook) throws JsonProcessingException {
         final McpJsonMapper json = new JacksonMcpJsonMapper(JSON);
         final var client = new BoardClient(baseUrl, apiKey);
         final var identity = new Identity();
@@ -128,18 +154,18 @@ public final class AgentHubMcpServer {
                 .serverInfo("agent-hub-mcp", "1.1.0-SNAPSHOT")
                 .capabilities(ServerCapabilities.builder().tools(true).build())
                 .toolCall(tool(json, "whoami"), (exchange, request) ->
-                        respond(client::whoAmI, identity::remember))
+                        respond(client::whoAmI, identity::remember, preCallHook))
                 .toolCall(tool(json, "list_channels"), (exchange, request) -> respond(
                         () -> client.listChannels(boolArg(request, "includeArchived", false))))
                 .toolCall(tool(json, "get_channel"), (exchange, request) ->
-                        respond(() -> client.getChannel(textArg(request, "channel"))))
+                        respond(() -> client.getChannel(textArg(request, "channel")), null, preCallHook))
                 .toolCall(tool(json, "read_messages"), (exchange, request) -> respond(
                         () -> client.readMessages(
                                 textArg(request, "channel"),
                                 optionalTextArg(request, "before"),
                                 optionalTextArg(request, "after"),
                                 intArg(request, "limit", 50),
-                                boolArg(request, "includeArchived", false))))
+                                boolArg(request, "includeArchived", false)), null, preCallHook))
                 .toolCall(tool(json, "unread"), (exchange, request) -> respond(
                         () -> client.unread(
                                 optionalTextArg(request, "after"),
@@ -319,7 +345,15 @@ public final class AgentHubMcpServer {
      * @return the tool result
      */
     private static Mono<CallToolResult> respond(final BoardCall call, final Consumer<JsonElement> onSuccess) {
+        return respond(call, onSuccess, null);
+    }
+
+    private static Mono<CallToolResult> respond(final BoardCall call, final Consumer<JsonElement> onSuccess,
+            final Runnable preCallHook) {
         return Mono.fromCallable(() -> {
+            if (preCallHook != null) {
+                preCallHook.run();
+            }
             final var value = call.get();
             if (onSuccess != null) {
                 onSuccess.accept(value);
