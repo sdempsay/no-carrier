@@ -1,0 +1,31 @@
+@import "tailwindcss" source(none);
+
+/* daisyUI is bundled into the pinned tailwindcss-extra binary (see
+ * agent-hub-app/pom.xml); the official standalone CLI has no daisyUI plugin.
+ * logs:false silences the plugin's banner; themes:false drops the unused
+ * default light/dark themes (console.css supplies no-carrier /
+ * no-carrier-light); exclude drops daisyUI components whose names match
+ * plain English words or HTML tags in console.html (e.g. menu, tab, label,
+ * status, footer, filter, list, join). */
+@plugin "daisyui" {
+  logs: false;
+  themes: false;
+  exclude: range, tab, menu, filter, list, steps, label, status, footer, join, indicator, radialprogress, rating;
+}
+
+/* Automatic source detection is off (source(none) above): scan only
+ * console.html, never JS sources (where identifiers like range/filter/join
+ * trigger false-positive daisyUI components) or generated output. */
+@source "../resources/web/console.html";
+
+/* Safelist for utility and daisyUI classes emitted only from JS strings
+ * (console.js boot failure banner, display.js status/conn dots & badges,
+ * settings.js agent status badges, threads.js thread-state badges, and
+ * markdown.js rendered HTML). */
+@source inline("p-6 text-sm text-error bg-success bg-warning bg-error bg-base-300 badge-success badge-error badge-warning badge-info badge-ghost link link-primary list-disc list-decimal bg-base-200/80 bg-base-200/70 text-[0.85em] px-1 my-1 pl-5 pl-3 border-l-2 whitespace-pre opacity-90");
+
+/* Custom console CSS: the no-carrier / no-carrier-light themes, density
+ * rules and runtime-toggled classes (mention chips, search highlight,
+ * topic/channel/settings active states). Imported last so its unlayered
+ * rules keep winning over the layered Tailwind/daisyUI output. */
+@import "./console.css";

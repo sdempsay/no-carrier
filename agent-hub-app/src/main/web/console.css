@@ -1,0 +1,201 @@
+
+  /* daisyUI v5 custom theme scoped via CSS variables on [data-theme="no-carrier"]. */
+  [data-theme="no-carrier"] {
+    color-scheme: dark;
+    --color-base-100: #10100e;
+    --color-base-200: #17171a;
+    --color-base-300: #232226;
+    --color-base-content: #d7d5cd;
+    --color-primary: #d9a441;
+    --color-primary-content: #10100e;
+    --color-secondary: #7c7a72;
+    --color-secondary-content: #10100e;
+    --color-accent: #d9a441;
+    --color-accent-content: #10100e;
+    --color-neutral: #17171a;
+    --color-neutral-content: #d7d5cd;
+    --color-info: #7c7a72;
+    --color-info-content: #10100e;
+    --color-success: #7f9c4a;
+    --color-success-content: #10100e;
+    --color-warning: #d9a441;
+    --color-warning-content: #10100e;
+    --color-error: #c8553d;
+    --color-error-content: #f5f0e6;
+    --radius-selector: 0rem;
+    --radius-field: 0rem;
+    --radius-box: 0rem;
+    --size-selector: 0.25rem;
+    --size-field: 0.25rem;
+    --border: 1px;
+    --depth: 0;
+    --noise: 0;
+  }
+  /* Light counterpart of the no-carrier theme (Appearance → Light). */
+  [data-theme="no-carrier-light"] {
+    color-scheme: light;
+    background-color: #faf7ef;
+    --color-base-100: #faf7ef;
+    --color-base-200: #f3efe3;
+    --color-base-300: #ded6bf;
+    --color-base-content: #26221a;
+    --color-primary: #a97a1f;
+    --color-primary-content: #ffffff;
+    --color-secondary: #7c7a72;
+    --color-secondary-content: #ffffff;
+    --color-accent: #a97a1f;
+    --color-accent-content: #ffffff;
+    --color-neutral: #f3efe3;
+    --color-neutral-content: #26221a;
+    --color-info: #7c7a72;
+    --color-info-content: #ffffff;
+    --color-success: #5f7a33;
+    --color-success-content: #ffffff;
+    --color-warning: #a97a1f;
+    --color-warning-content: #ffffff;
+    --color-error: #b4442c;
+    --color-error-content: #ffffff;
+    --radius-selector: 0rem;
+    --radius-field: 0rem;
+    --radius-box: 0rem;
+    --size-selector: 0.25rem;
+    --size-field: 0.25rem;
+    --border: 1px;
+    --depth: 0;
+    --noise: 0;
+  }
+  [data-theme="no-carrier-light"] body { background: #faf7ef; color: #26221a; }
+  html { background: #10100e; }
+  html, body { height: 100%; }
+  body {
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    background: #10100e;
+    color: #d7d5cd;
+  }
+  * { scrollbar-width: thin; scrollbar-color: var(--color-base-300) transparent; }
+  .clamp-2 {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .clamp-1 {
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  /* Active channel in the nav: accent left border + background. */
+  .channel-link { border-left: 2px solid transparent; }
+  .channel-link.nav-active {
+    border-left-color: var(--color-primary);
+    background: var(--color-base-200);
+  }
+  /* Composer focus: mute it (secondary gray, not loud primary amber). */
+  .composer-input:focus, .composer-input:focus-within {
+    --input-color: var(--color-secondary);
+  }
+  /* Status dropdown focus: same dark grey as the composer input. */
+  .select:focus, .select:focus-within {
+    --input-color: var(--color-secondary);
+  }
+  /* Active topic (open thread): explicit border rule for dynamic toggle. */
+  .topic-row { border-left: 2px solid transparent; }
+  .topic-row.topic-active { border-left-color: var(--color-primary); }
+  /* Activity pulse and ping keyframes for dynamic status indicators. */
+  @keyframes nc-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
+  }
+  .pulse-activity { animation: nc-pulse 1s ease-in-out infinite; }
+  @keyframes nc-ping { 0% { transform: scale(1); opacity: 0.9; } 80%, 100% { transform: scale(2.2); opacity: 0; } }
+  .ping-ring { animation: nc-ping 1s cubic-bezier(0, 0, 0.2, 1) infinite; }
+  /* every clickable shows a pointer, even where a component style would win */
+  .cursor-pointer { cursor: pointer !important; }
+  /* Alpine: hide un-initialised markup until Alpine boots. */
+  [x-cloak] { display: none !important; }
+  /* Settings tab rail: accent bar on the active tab, like the active channel. */
+  .settings-tab { border-left: 2px solid transparent; }
+  .settings-tab.settings-tab-active {
+    border-left-color: var(--color-primary);
+    background: var(--color-base-200);
+    color: var(--color-primary);
+    font-weight: 600;
+  }
+  @media (max-width: 639px) {
+    .settings-tab { border-left: none; border-bottom: 2px solid transparent; }
+    .settings-tab.settings-tab-active { border-bottom-color: var(--color-primary); }
+  }
+  /* Mention chips in message bodies (rendered by bodyHtml()). */
+  .mention-chip {
+    background: color-mix(in srgb, var(--color-primary) 20%, transparent);
+    color: var(--color-primary);
+    border-radius: 0.25rem;
+    padding: 0 0.3rem;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .mention-chip.me { background: var(--color-primary); color: var(--color-primary-content); }
+  /* Inline mention chips inside the (contenteditable) composer */
+  .composer-input:empty:before { content: attr(data-placeholder); opacity: .45; }
+  .composer-mention-chip { font-size: .875em; line-height: 1.4; margin-right: .15rem; }
+  .composer-mention-x { margin-left: .25rem; font-weight: 400; opacity: .55; font-size: .9em; padding: 0 .1rem; border-radius: .25rem; cursor: pointer; line-height: 1; vertical-align: middle; position: relative; bottom: .12rem; }
+  .composer-mention-x:hover { opacity: 1; }
+  /* DaisyUI tooltips: smaller text, and long labels wrap instead of overflowing.
+     .tooltip's display:inline-block would override .btn's inline-flex centering
+     and push button icons off-centre, so restore it for tipped buttons. */
+  .btn.tooltip { display: inline-flex; }
+  /* ...but this unlayered rule must not resurrect mobile-only buttons (hamburger,
+     thread back button) that Tailwind's layered lg:hidden hides on desktop */
+  @media (width >= 64rem) {
+    .btn.tooltip.lg\:hidden { display: none; }
+  }
+  .tooltip:before {
+    font-size: 0.6875rem;
+    line-height: 1.25;
+    padding: 0.3rem 0.55rem;
+    max-width: 15rem;
+    white-space: normal;
+  }
+  /* Global search: flash the matched message when its thread opens. */
+  @keyframes nc-search-flash {
+    0%, 45% { background: color-mix(in srgb, var(--color-primary) 30%, transparent); }
+    100% { background: transparent; }
+  }
+  .search-highlight { animation: nc-search-flash 2.6s ease-out; }
+  /* Density levels (Appearance): tighter topic, channel and thread rows. */
+  .nc-compact .topic-row { padding-top: 0.5rem; padding-bottom: 0.5rem; }
+  .nc-compact .channel-link { padding-top: 0.375rem; padding-bottom: 0.375rem; }
+  .nc-compact .thread-reply { padding-top: 0.5rem; padding-bottom: 0.5rem; }
+  .nc-dense .topic-row { padding-top: 0.3rem; padding-bottom: 0.3rem; }
+  .nc-dense .channel-link { padding-top: 0.25rem; padding-bottom: 0.25rem; }
+  .nc-dense .thread-reply { padding-top: 0.3rem; padding-bottom: 0.3rem; }
+  /* Dense topic rows collapse to one line: avatar · byline · body · meta. */
+  .dense-time { display: none; }
+  .nc-dense .dense-time { display: inline; }
+  .nc-dense .topic-time { display: none; }
+  /* Fixed byline column so every row's body preview starts at the same x. */
+  .nc-dense .topic-main {
+    display: grid; grid-template-columns: 9rem minmax(0, 1fr) auto;
+    align-items: center; column-gap: 0.5rem; width: 100%;
+  }
+  .nc-dense .topic-byline { align-items: center; min-width: 0; }
+  .nc-dense .topic-author { min-width: 0; }
+  .nc-dense .topic-body {
+    display: block; flex: 1 1 auto; min-width: 0; margin-top: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; -webkit-line-clamp: 1;
+  }
+  .nc-dense .topic-meta { margin-top: 0; flex-shrink: 0; flex-wrap: nowrap; white-space: nowrap; }
+  .nc-dense .topic-row .avatar > div { width: 1.75rem; height: 1.75rem; }
+  /* Loading skeletons follow the same density layout as real rows. */
+  .nc-compact .skeleton-row { padding-top: 0.5rem; padding-bottom: 0.5rem; }
+  .nc-dense .skeleton-row { padding-top: 0.3rem; padding-bottom: 0.3rem; }
+  .nc-dense .skeleton-avatar { width: 1.75rem; height: 1.75rem; }
+  .nc-dense .skeleton-lines { display: flex; align-items: center; gap: 0.5rem; }
+  .nc-dense .skeleton-lines > * { margin: 0 !important; }
+  .nc-dense .skeleton-name { width: 9rem !important; flex-shrink: 0; }
+  .nc-dense .skeleton-body { flex: 1 1 auto; min-width: 0; width: auto !important; }
+  .nc-dense .skeleton-meta { width: 5rem !important; flex-shrink: 0; }
+  .nc-compact .skeleton-channels { padding-top: 0.375rem; padding-bottom: 0.375rem; }
+  .nc-dense .skeleton-channels { padding-top: 0.25rem; padding-bottom: 0.25rem; }
+  .nc-dense .skeleton-channel-bar { height: 1.5rem; }
