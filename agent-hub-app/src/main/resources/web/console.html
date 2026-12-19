@@ -2147,7 +2147,7 @@ function noCarrierApp() {
     restoreChannelCursor(id) {
       let best = null;
       for (const m of Object.values(this.records)) {
-        if (!m) continue;
+        if (!m || m.channelId !== id) continue;
         if (!best
           || (m.createdAt || "").localeCompare(best.createdAt || "") > 0
           || ((m.createdAt || "") === (best.createdAt || "") && (m.id || "").localeCompare(best.id || "") > 0)) {
@@ -2184,6 +2184,7 @@ function noCarrierApp() {
     syncCache(id) {
       if (!id || this.channelId !== id) return;
       const latest = Object.values(this.records)
+        .filter((m) => m.channelId === id)
         .sort((a, b) => {
           const cmp = (b.createdAt || "").localeCompare(a.createdAt || "");
           return cmp !== 0 ? cmp : (b.id || "").localeCompare(a.id || "");
@@ -2192,8 +2193,11 @@ function noCarrierApp() {
       this.messageCache.set(id, latest);
     },
     roots() {
+      // records also holds cross-channel roots ingested by Catch-up; only the open
+      // channel's roots are topics here.
       return Object.values(this.records)
-        .filter((m) => !m.parentMessageId && !m.threadId)
+        .filter((m) => !m.parentMessageId && !m.threadId
+          && (!this.channelId || m.channelId === this.channelId))
         .sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
     },
     replyCount(id) {
@@ -2496,6 +2500,7 @@ function noCarrierApp() {
       // channel that was open when it was sent.
       const channelId = msg.channelId ? String(msg.channelId) : (this.channelId ? String(this.channelId) : null);
       if (!channelId) return;
+      if (!msg.channelId) msg.channelId = channelId;
       this.noteChannelCursor(channelId, [msg]);
       // The message event carries the full DTO, so unread badges update locally
       // from it; the server's following unread hint needs no REST re-read.
@@ -2779,6 +2784,12 @@ function noCarrierApp() {
       if (!tid) { this._deepLinkKey = null; if (this.openThreadId) { this.openThreadId = null; this.mobileView = "topics"; } return; }
       const topic = this.records[tid];
       if (topic && !topic.parentMessageId && !topic.threadId) {
+        // A Catch-up root from another channel retained in records must open in its own
+        // channel (same routing as openCatchUpThread), not in the channel in the URL.
+        if (topic.channelId && String(topic.channelId) !== String(this.channelId)) {
+          this.$router.replace("/channels/" + this.channelSlugOf(topic.channelId) + "?thread=" + encodeURIComponent(tid) + (mid ? "&message=" + encodeURIComponent(mid) : ""));
+          return;
+        }
         // Landing on an archived thread (refresh/deep link) implies archived
         // topics should be shown, or the open row would vanish from the list.
         if (this.isArchivedTopic(tid)) this.showArchivedTopics = true;
