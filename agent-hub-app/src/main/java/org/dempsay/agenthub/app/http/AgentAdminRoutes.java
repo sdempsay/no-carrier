@@ -15,9 +15,9 @@ import org.dempsay.agenthub.store.HubServiceGraph;
 import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
 
 /**
- * Administrator HTTP routes that suspend, revoke, and restore agents, revoke credentials, and list every
- * agent with its state. Nothing here deletes an agent or a credential, and a revoked credential cannot
- * be made active again.
+ * Administrator HTTP routes that suspend, revoke, and restore agents and credentials, and list every
+ * agent with its state. Nothing here deletes an agent or a credential. A credential can be restored only
+ * while it is the agent's current credential in revoked state; a rotated-away key stays revoked forever.
  *
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
@@ -106,7 +106,8 @@ final class AgentAdminRoutes {
             return;
         }
         final var state = outcome.value().resource().state();
-        if (!AuditRecording.record(http, services, context, principal, AuditPort.CREDENTIAL_REVOKE, CREDENTIAL,
+        final var action = "active".equals(state) ? AuditPort.CREDENTIAL_RESTORE : AuditPort.CREDENTIAL_REVOKE;
+        if (!AuditRecording.record(http, services, context, principal, action, CREDENTIAL,
                 credentialId.toString())) {
             return;
         }

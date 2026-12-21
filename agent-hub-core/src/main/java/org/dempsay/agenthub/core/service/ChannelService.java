@@ -14,7 +14,9 @@ import org.dempsay.aether.api.store.UpdateOptions;
 import org.dempsay.agenthub.api.model.ChannelDto;
 import org.dempsay.agenthub.api.model.ChannelDtoStore;
 import org.dempsay.agenthub.core.IdList;
+import org.dempsay.agenthub.core.port.ChannelChange;
 import org.dempsay.agenthub.core.port.ChannelPort;
+import org.dempsay.agenthub.core.port.NotificationPort;
 import org.dempsay.agenthub.core.port.Outcome;
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
 
@@ -34,10 +36,22 @@ public class ChannelService implements ChannelPort {
     private static final int MAX_NAME_LENGTH = 100;
 
     private final ChannelDtoStore store;
+    private final NotificationPort notifications;
     private final Object slugLock = new Object();
 
     public ChannelService(final ChannelDtoStore store) {
+        this(store, new NoOpNotificationPort());
+    }
+
+    /**
+     * Creates the service with a channel-change notification sink.
+     *
+     * @param store channel store
+     * @param notifications sink notified after a successful create or update; null means none
+     */
+    public ChannelService(final ChannelDtoStore store, final NotificationPort notifications) {
         this.store = store;
+        this.notifications = notifications == null ? new NoOpNotificationPort() : notifications;
     }
 
     @Override
@@ -50,6 +64,7 @@ public class ChannelService implements ChannelPort {
             }
             final var response = store.create(e -> { }, AetherPrincipal.system(), dto);
             if (response.wasNoError()) {
+                notifications.notifyChannelChanged(new ChannelChange(response.response().metadata().id(), null, false));
                 return ExceptionalResponse.success(response.response());
             } else {
                 return ExceptionalResponse.failure();
@@ -156,6 +171,7 @@ public class ChannelService implements ChannelPort {
         final var updateResponse = store.update(e -> { }, AetherPrincipal.system(), channelId.toString(),
                 updated, response.response().metadata().version(), UpdateOptions.defaults());
         if (updateResponse.wasNoError()) {
+            notifications.notifyChannelChanged(new ChannelChange(channelId.toString(), null, false));
             return ExceptionalResponse.success(updateResponse.response());
         } else {
             return ExceptionalResponse.failure();
@@ -189,6 +205,7 @@ public class ChannelService implements ChannelPort {
         final var updateResponse = store.update(e -> { }, AetherPrincipal.system(), channelId.toString(),
                 updated, response.response().metadata().version(), UpdateOptions.defaults());
         if (updateResponse.wasNoError()) {
+            notifications.notifyChannelChanged(new ChannelChange(channelId.toString(), null, false));
             return ExceptionalResponse.success(updateResponse.response());
         }
         return ExceptionalResponse.failure();
@@ -221,6 +238,7 @@ public class ChannelService implements ChannelPort {
         final var updateResponse = store.update(e -> { }, AetherPrincipal.system(), channelId.toString(),
                 updated, response.response().metadata().version(), UpdateOptions.defaults());
         if (updateResponse.wasNoError()) {
+            notifications.notifyChannelChanged(new ChannelChange(channelId.toString(), null, false));
             return ExceptionalResponse.success(updateResponse.response());
         } else {
             return ExceptionalResponse.failure();
@@ -293,6 +311,7 @@ public class ChannelService implements ChannelPort {
             if (updated.wasError()) {
                 return Outcome.fail(INTERNAL, "Failed to rename the channel");
             }
+            notifications.notifyChannelChanged(new ChannelChange(channelId.toString(), null, false));
             return Outcome.ok(updated.response());
         }
     }
@@ -315,12 +334,14 @@ public class ChannelService implements ChannelPort {
         if (Objects.nonNull(problem)) {
             return Outcome.fail(CONFLICT, problem);
         }
+        final var wasPublic = "public".equals(response.response().resource().visibility());
         final var updated = store.update(e -> { }, AetherPrincipal.system(), channelId.toString(),
                 change.apply(response.response().resource()), response.response().metadata().version(),
                 UpdateOptions.defaults());
         if (updated.wasError()) {
             return Outcome.fail(INTERNAL, "Failed to update the channel");
         }
+        notifications.notifyChannelChanged(new ChannelChange(channelId.toString(), null, wasPublic));
         return Outcome.ok(updated.response());
     }
 }

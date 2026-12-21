@@ -154,7 +154,10 @@ public final class AgentHubMcpServer {
                         () -> client.postMessage(
                                 textArg(request, "channel"),
                                 textArg(request, "body"),
-                                optionalTextArg(request, "replyToMessageId"))))
+                                optionalTextArg(request, "replyToMessageId"),
+                                optionalTextArg(request, "headline"),
+                                optionalTextArg(request, "threadState"),
+                                optionalTextArg(request, "waitingOn"))))
                 .toolCall(tool(json, "reply"), (exchange, request) -> respond(
                         () -> client.postMessage(
                                 textArg(request, "channel"),

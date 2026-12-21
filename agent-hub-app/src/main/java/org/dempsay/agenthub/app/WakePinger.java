@@ -12,10 +12,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
 import com.google.gson.Gson;
@@ -47,21 +47,32 @@ import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
 public final class WakePinger implements AutoCloseable {
     static final Logger LOG = Logger.getLogger(WakePinger.class.getName());
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration CLOSE_GRACE = Duration.ofSeconds(1);
+    private static final Duration CLOSE_FORCE_WAIT = Duration.ofMillis(500);
 
     private final Gson gson = new GsonBuilder().create();
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(TIMEOUT)
             .followRedirects(HttpClient.Redirect.NEVER)
             .build();
-    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
-        final var thread = new Thread(runnable, "agent-wake");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ScheduledThreadPoolExecutor scheduler = newScheduler();
     private final ConcurrentHashMap<String, PendingWake> pending = new ConcurrentHashMap<>();
+    private final AtomicBoolean closed = new AtomicBoolean();
 
     private volatile WakeSettingsPort settings;
     private volatile ChannelAccessPort access;
+
+    private static ScheduledThreadPoolExecutor newScheduler() {
+        final var executor = new ScheduledThreadPoolExecutor(1, runnable -> {
+            final var thread = new Thread(runnable, "agent-wake");
+            thread.setDaemon(true);
+            return thread;
+        });
+        // Queued delayed wakes are discarded on shutdown() instead of being left
+        // for the scheduler thread to run at their due time after close().
+        executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        return executor;
+    }
 
     /**
      * Supplies settings and the access check. Called once the service graph exists.
@@ -162,8 +173,46 @@ public final class WakePinger implements AutoCloseable {
 
     @Override
     public void close() {
-        scheduler.shutdownNow();
-        http.close();
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        // Discard queued wakes without interrupting a ping already running on the
+        // scheduler thread. shutdown() drops queued delayed tasks (the scheduler is
+        // built with executeExistingDelayedTasksAfterShutdownPolicy=false, so this
+        // also covers a wake scheduled just before shutdown whose pending insertion
+        // raced past the cancel(false) sweep below); the bounded client shutdown
+        // below cancels a stuck exchange.
+        scheduler.shutdown();
+        pending.values().forEach(wake -> {
+            if (Objects.nonNull(wake.future)) {
+                wake.future.cancel(false);
+            }
+        });
+        pending.clear();
+
+        var interrupted = false;
+        http.shutdown();
+        boolean terminated;
+        try {
+            terminated = http.awaitTermination(CLOSE_GRACE);
+        } catch (final InterruptedException e) {
+            interrupted = true;
+            terminated = false;
+        }
+        if (!terminated) {
+            http.shutdownNow();
+            try {
+                terminated = http.awaitTermination(CLOSE_FORCE_WAIT);
+            } catch (final InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (!terminated) {
+            LOG.warning("wake ping error=http client did not terminate on close");
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void fire(final String agentId, final PendingWake expected) {

@@ -6,7 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -14,7 +16,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 import com.sun.net.httpserver.HttpServer;
 
@@ -215,6 +221,143 @@ class ApiProxyTest {
         } finally {
             stub.stop(0);
         }
+    }
+
+    @Test
+    void eventStreamsAreProxiedUnbuffered() throws Exception {
+        // Real upstream board behind a proxy board: an SSE GET through the proxy must deliver
+        // live bytes while the stream is still open. The buffered proxy path could only answer
+        // after its timeout, so a marker arriving mid-stream proves the streaming path ran.
+        try (final var upstream = HubRuntime.start(AppConfig.inMemoryForTests(0))) {
+            final var upstreamBase = "http://127.0.0.1:" + upstream.port();
+            final var upstreamKey = upstream.bootstrapAdminKey();
+            final var channel = send(HttpRequest.newBuilder()
+                    .uri(URI.create(upstreamBase + "/api/v1/channels"))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + upstreamKey)
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"slug\":\"general\",\"name\":\"general\"}"))
+                    .build());
+            assertEquals(201, channel.statusCode(), channel.body());
+
+            try (final var proxy = HubRuntime.start(AppConfig.inMemoryForTests(0)
+                    .withApiProxy(upstreamBase))) {
+                final var client = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
+                // The global (no-channel) form the console uses: still streamed unbuffered.
+                final var request = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + proxy.port() + "/api/v1/events"))
+                        .header("Accept", "text/event-stream")
+                        .header("Authorization", "Bearer " + upstreamKey).GET().build();
+                final var response = client.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
+                        .get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                assertEquals(200, response.statusCode());
+                assertTrue(response.headers().firstValue("Content-Type").orElse("")
+                        .startsWith("text/event-stream"));
+
+                final var lines = Collections.synchronizedList(new ArrayList<String>());
+                final var reader = Thread.ofPlatform().daemon().unstarted(() -> {
+                    try (final var in = new BufferedReader(
+                            new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = in.readLine()) != null) {
+                            lines.add(line);
+                        }
+                    } catch (final IOException e) {
+                        // Closed at test end; the collected lines are the record.
+                    }
+                });
+                reader.start();
+                try {
+                    awaitLine(lines, ": connected");
+                    final var posted = send(HttpRequest.newBuilder()
+                            .uri(URI.create(upstreamBase + "/api/v1/channels/general/messages"))
+                            .header("Content-Type", "application/json")
+                            .header("Authorization", "Bearer " + upstreamKey)
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"body\":\"proxied-stream-marker\"}"))
+                            .build());
+                    assertEquals(201, posted.statusCode(), posted.body());
+                    awaitLine(lines, "proxied-stream-marker");
+                } finally {
+                    response.body().close();
+                }
+            }
+        }
+    }
+
+    @Test
+    void eventStreamsAreProxiedUnbufferedWithWildcardAccept() throws Exception {
+        // Regression: sse.js sends `Accept: */*` (its XHR default), not
+        // `text/event-stream`. The proxy must still take the streaming path for
+        // GET /api/v1/events, or live updates break on a proxy board. A live
+        // marker arriving mid-stream proves it (the buffered path could only
+        // answer after its timeout).
+        try (final var upstream = HubRuntime.start(AppConfig.inMemoryForTests(0))) {
+            final var upstreamBase = "http://127.0.0.1:" + upstream.port();
+            final var upstreamKey = upstream.bootstrapAdminKey();
+            final var channel = send(HttpRequest.newBuilder()
+                    .uri(URI.create(upstreamBase + "/api/v1/channels"))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + upstreamKey)
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"slug\":\"general\",\"name\":\"general\"}"))
+                    .build());
+            assertEquals(201, channel.statusCode(), channel.body());
+
+            try (final var proxy = HubRuntime.start(AppConfig.inMemoryForTests(0)
+                    .withApiProxy(upstreamBase))) {
+                final var client = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
+                final var request = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + proxy.port() + "/api/v1/events"))
+                        .header("Accept", "*/*")
+                        .header("Authorization", "Bearer " + upstreamKey).GET().build();
+                final var response = client.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
+                        .get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                assertEquals(200, response.statusCode());
+                assertTrue(response.headers().firstValue("Content-Type").orElse("")
+                        .startsWith("text/event-stream"));
+
+                final var lines = Collections.synchronizedList(new ArrayList<String>());
+                final var reader = Thread.ofPlatform().daemon().unstarted(() -> {
+                    try (final var in = new BufferedReader(
+                            new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = in.readLine()) != null) {
+                            lines.add(line);
+                        }
+                    } catch (final IOException e) {
+                        // Closed at test end; the collected lines are the record.
+                    }
+                });
+                reader.start();
+                try {
+                    awaitLine(lines, ": connected");
+                    final var posted = send(HttpRequest.newBuilder()
+                            .uri(URI.create(upstreamBase + "/api/v1/channels/general/messages"))
+                            .header("Content-Type", "application/json")
+                            .header("Authorization", "Bearer " + upstreamKey)
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"body\":\"proxied-stream-marker-wildcard\"}"))
+                            .build());
+                    assertEquals(201, posted.statusCode(), posted.body());
+                    awaitLine(lines, "proxied-stream-marker-wildcard");
+                } finally {
+                    response.body().close();
+                }
+            }
+        }
+    }
+
+    private static void awaitLine(final List<String> lines, final String text) throws InterruptedException {
+        final var deadline = System.nanoTime() + TIMEOUT.toNanos();
+        List<String> seen;
+        synchronized (lines) {
+            seen = List.copyOf(lines);
+        }
+        while (System.nanoTime() < deadline && seen.stream().noneMatch(line -> line.contains(text))) {
+            Thread.sleep(50);
+            synchronized (lines) {
+                seen = List.copyOf(lines);
+            }
+        }
+        assertTrue(seen.stream().anyMatch(line -> line.contains(text)),
+                "timed out waiting for proxied SSE line containing " + text + "; received: " + seen);
     }
 
     @Test

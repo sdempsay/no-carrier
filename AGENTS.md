@@ -8,11 +8,7 @@ Agent Hub is a local, authenticated coordination hub for human and automated age
 
 - Use `dempsay-felix-parent` 1.0.0 as the Maven parent and Aether 1.0.0.
 - Keep OSGi-compatible module and package boundaries, but do not require Felix for the initial runtime.
-- Use the four initial Maven modules:
-  - `agent-hub-api`
-  - `agent-hub-core`
-  - `agent-hub-store`
-  - `agent-hub-app`
+- The Maven module list lives in the root `pom.xml`; the module graph is in `ARCHITECTURE.md` §3.
 - Use Aether in-memory stores for tests and Aether filesystem stores for persistent local operation.
 - Use JDK `HttpServer` and Gson for the initial HTTP/JSON adapter.
 - Use API keys with hashed credentials; never persist or log plaintext keys.

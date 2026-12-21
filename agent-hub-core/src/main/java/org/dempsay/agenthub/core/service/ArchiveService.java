@@ -366,7 +366,8 @@ public final class ArchiveService implements ArchivePort {
                 : supersedes.trim();
         final var dto = new MessageDto(channelId, null, null, principal.agentId().toString(), markdown, "markdown",
                 Boolean.FALSE, null, null, MessageDto.KIND_SYSTEM, Boolean.TRUE, Boolean.FALSE,
-                IdList.join(messageIds), IdList.join(coveredThreads), previous, Boolean.TRUE, null);
+                IdList.join(messageIds), IdList.join(coveredThreads), previous, Boolean.TRUE, null, null, null,
+                null);
         if (messages.beginWrite().wasError()) {
             return Outcome.fail(INTERNAL, "Failed to store summary");
         }

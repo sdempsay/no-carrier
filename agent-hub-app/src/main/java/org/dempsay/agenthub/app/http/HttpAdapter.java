@@ -237,6 +237,17 @@ public final class HttpAdapter implements AutoCloseable {
         final var requestUri = exchange.getRequestURI();
         final var target = apiProxyBase.toString() + requestUri.getRawPath()
                 + (requestUri.getRawQuery() == null ? "" : "?" + requestUri.getRawQuery());
+        final var accept = exchange.getRequestHeaders().getFirst("Accept");
+        if (exchange.getRequestMethod().equals("GET")
+                && (accept != null && accept.contains("text/event-stream")
+                        || "/api/v1/events".equals(requestUri.getPath()))) {
+            // An SSE stream never ends on its own, so the buffered path below could only wait
+            // for the timeout; stream it through instead (see handleProxyStream). The events
+            // path is detected defensively too: sse.js sends `Accept: */*` by default, so an
+            // Accept-only check would miss the console's stream through a proxy board.
+            handleProxyStream(context, target);
+            return;
+        }
         final var requestBody = readCapped(exchange.getRequestBody(), apiProxyMaxBodyBytes);
         if (requestBody == null) {
             sendError(context, 413, "API_PROXY_PAYLOAD_TOO_LARGE",
@@ -250,15 +261,7 @@ public final class HttpAdapter implements AutoCloseable {
                 .method(exchange.getRequestMethod(), bodiless
                         ? HttpRequest.BodyPublishers.noBody()
                         : HttpRequest.BodyPublishers.ofByteArray(requestBody));
-        exchange.getRequestHeaders().forEach((name, values) -> {
-            final var lower = name.toLowerCase(Locale.ROOT);
-            if (!PROXY_HOP_BY_HOP_HEADERS.contains(lower)
-                    && !lower.equals("x-forwarded-for") && !lower.equals("x-forwarded-proto")) {
-                values.forEach(value -> builder.header(name, value));
-            }
-        });
-        builder.header("X-Forwarded-For", exchange.getRemoteAddress().getAddress().getHostAddress());
-        builder.header("X-Forwarded-Proto", "http");
+        copyProxyRequestHeaders(exchange, builder);
         final HttpResponse<InputStream> upstream;
         try {
             upstream = apiProxyClient.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
@@ -302,6 +305,65 @@ public final class HttpAdapter implements AutoCloseable {
             try (final var out = exchange.getResponseBody()) {
                 out.write(body);
             }
+        }
+    }
+
+    private void copyProxyRequestHeaders(final HttpExchange exchange, final HttpRequest.Builder builder) {
+        exchange.getRequestHeaders().forEach((name, values) -> {
+            final var lower = name.toLowerCase(Locale.ROOT);
+            if (!PROXY_HOP_BY_HOP_HEADERS.contains(lower)
+                    && !lower.equals("x-forwarded-for") && !lower.equals("x-forwarded-proto")) {
+                values.forEach(value -> builder.header(name, value));
+            }
+        });
+        builder.header("X-Forwarded-For", exchange.getRemoteAddress().getAddress().getHostAddress());
+        builder.header("X-Forwarded-Proto", "http");
+    }
+
+    /**
+     * Streams an SSE response through the proxy without buffering: headers go out at once, then
+     * upstream bytes are forwarded as they arrive (flushed per chunk) until either side closes.
+     * No request timeout applies, because a healthy event stream stays open indefinitely; the
+     * upstream keepalive comments are what prove it is still alive.
+     */
+    private void handleProxyStream(final RequestContext context, final String target) throws IOException {
+        final var exchange = context.exchange();
+        final var builder = HttpRequest.newBuilder(URI.create(target))
+                .method(exchange.getRequestMethod(), HttpRequest.BodyPublishers.noBody());
+        copyProxyRequestHeaders(exchange, builder);
+        final HttpResponse<InputStream> upstream;
+        try {
+            upstream = apiProxyClient.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+            sendError(context, 502, "API_PROXY_ERROR", "Upstream API request interrupted", context.requestId());
+            return;
+        } catch (final IOException e) {
+            sendError(context, 502, "API_PROXY_ERROR",
+                    "Upstream API unavailable at " + apiProxyBase + ": " + e.getMessage(), context.requestId());
+            return;
+        }
+        if (!context.response().claim()) {
+            upstream.body().close();
+            return;
+        }
+        upstream.headers().map().forEach((name, values) -> {
+            final var lower = name.toLowerCase(Locale.ROOT);
+            if (!PROXY_HOP_BY_HOP_HEADERS.contains(lower) && !lower.equals("content-length")) {
+                values.forEach(value -> exchange.getResponseHeaders().add(name, value));
+            }
+        });
+        exchange.sendResponseHeaders(upstream.statusCode(), 0);
+        try (final var upstreamBody = upstream.body(); final var out = exchange.getResponseBody()) {
+            final var buffer = new byte[8192];
+            int read;
+            while ((read = upstreamBody.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+                out.flush();
+            }
+        } catch (final IOException e) {
+            // Client went away or upstream broke mid-stream: either way the stream is over and
+            // there is no structured response left to send on it.
         }
     }
 

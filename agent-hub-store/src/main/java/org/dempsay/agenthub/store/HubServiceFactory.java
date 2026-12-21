@@ -76,7 +76,8 @@ public final class HubServiceFactory {
      *                   when false, bind in-memory stores and ignore {@code dataDir}
      * @param dataDir data directory for the filesystem stores
      * @param pbkdf2Iterations credential hashing cost
-     * @param notifications wake-up sink for the message service
+     * @param notifications wake-up and live-change sink for the message, agent, credential,
+     *                      channel, and membership services
      * @return the wired service graph
      */
     public static HubServiceGraph create(final boolean persistent, final Path dataDir, final int pbkdf2Iterations,
@@ -112,10 +113,10 @@ public final class HubServiceFactory {
         }
 
         final CredentialHashPort hasher = new Pbkdf2CredentialHasher(pbkdf2Iterations);
-        final var agents = new AgentRegistryService(agentStore);
-        final var credentials = new CredentialServiceImpl(credentialStore, hasher);
-        final var channels = new ChannelService(channelStore);
-        final var memberships = new ChannelMembershipService(membershipStore);
+        final var agents = new AgentRegistryService(agentStore, notifications);
+        final var credentials = new CredentialServiceImpl(credentialStore, hasher, notifications);
+        final var channels = new ChannelService(channelStore, notifications);
+        final var memberships = new ChannelMembershipService(membershipStore, notifications);
         final var authorization = new AuthorizationService(memberships);
         final HubSettingsDtoStore settingsStore = persistent
                 ? new FsHubSettingsDtoStore(dataDir)

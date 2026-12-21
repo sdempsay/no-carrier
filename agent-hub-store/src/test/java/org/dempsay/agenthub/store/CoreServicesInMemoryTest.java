@@ -563,7 +563,7 @@ class CoreServicesInMemoryTest {
     }
 
     private AgentCredentialDto credential(final String label) {
-        return new AgentCredentialDto("placeholder", "placeholder", label, null, null, null, "active");
+        return new AgentCredentialDto("placeholder", "placeholder", label, null, null, null, "active", Boolean.TRUE);
     }
 
     private ChannelDto channel(final String slug, final String name, final String visibility) {

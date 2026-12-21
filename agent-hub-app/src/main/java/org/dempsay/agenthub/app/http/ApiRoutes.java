@@ -1,7 +1,9 @@
 package org.dempsay.agenthub.app.http;
 
 import com.google.gson.JsonParseException;
+import com.sun.net.httpserver.HttpExchange;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -15,13 +17,17 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.zip.GZIPOutputStream;
 
 import org.dempsay.agenthub.api.model.AgentCredentialDto;
 import org.dempsay.agenthub.api.model.AgentDto;
 import org.dempsay.agenthub.api.model.ChannelDto;
 import org.dempsay.agenthub.api.model.MessageDto;
 import org.dempsay.agenthub.app.ChannelWakeups;
+import org.dempsay.agenthub.app.SseEventHub;
 import org.dempsay.agenthub.app.WakePinger;
 import org.dempsay.agenthub.core.BoardCapabilities;
 import org.dempsay.agenthub.core.HubDefaults;
@@ -80,13 +86,20 @@ public final class ApiRoutes {
     private static final String FAVICON_RESOURCE = "/web/favicon.svg";
 
     private static final Map<String, StaticAsset> CONSOLE_ASSETS = Map.of(
-            "daisyui-5.8.3.css", new StaticAsset("/web/vendor/daisyui-5.8.3.css", "text/css; charset=utf-8"),
-            "tailwindcss-browser-4.3.5.js", new StaticAsset("/web/vendor/tailwindcss-browser-4.3.5.js",
-                    "application/javascript; charset=utf-8"),
             "alpinejs-router-1.3.5.min.js", new StaticAsset("/web/vendor/alpinejs-router-1.3.5.min.js",
                     "application/javascript; charset=utf-8"),
             "alpinejs-3.15.0.min.js", new StaticAsset("/web/vendor/alpinejs-3.15.0.min.js",
+                    "application/javascript; charset=utf-8"),
+            "ssejs-2.8.0.min.js", new StaticAsset("/web/vendor/ssejs-2.8.0.min.js",
                     "application/javascript; charset=utf-8"));
+
+    // Content-hashed console bundles and code-split chunks (#71): esbuild's [hash] is 8
+    // chars from [A-Z2-7]; the compiled CSS is renamed to the first 16 lowercase hex chars
+    // of its SHA-256. Full matches prevent any traversal segment from passing.
+    private static final Pattern HASHED_JS_ASSET = Pattern.compile("(?:console|chunk)-[A-Z2-7]{8}\\.js");
+    private static final Pattern HASHED_CSS_ASSET = Pattern.compile("console-[0-9a-f]{16}\\.css");
+    private static final int MIN_GZIP_BYTES = 256;
+    private static final ConcurrentHashMap<String, CachedAsset> ASSET_CACHE = new ConcurrentHashMap<>();
 
     private final HttpAdapter http;
     private final HubServiceGraph services;
@@ -96,6 +109,7 @@ public final class ApiRoutes {
 
     private final Path mcpJar;
     private final String apiProxyBaseUrl;
+    private SseEventHub sseHub;
 
     public ApiRoutes(final HttpAdapter http, final HubServiceGraph services, final int maxMessageSize,
             final ChannelWakeups wakeups, final WakePinger wakePinger) {
@@ -137,6 +151,18 @@ public final class ApiRoutes {
         this.wakePinger = wakePinger;
         this.mcpJar = mcpJar;
         this.apiProxyBaseUrl = apiProxyBaseUrl;
+    }
+
+    /**
+     * Sets the fan-out behind {@code GET /api/v1/events}. Without one the route stays
+     * unregistered, so a routes instance built for a test or a proxy board serves no stream.
+     * Set before {@link #register()}.
+     *
+     * @param sseHub live-event fan-out, or null to disable the stream route
+     * @since 1.0.0
+     */
+    public void setSseHub(final SseEventHub sseHub) {
+        this.sseHub = sseHub;
     }
 
     public void register() {
@@ -183,11 +209,15 @@ public final class ApiRoutes {
 
         http.get("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleListMessages);
         http.post("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleCreateMessage);
+        if (sseHub != null) {
+            new EventStreamRoutes(http, services, sseHub, wakeups).register();
+        }
         http.get("/api/v1/audit", this::handleListAudit);
         new ArchiveRoutes(http, services, maxMessageSize).register();
         new AgentAdminRoutes(http, services).register();
         new CredentialRotationRoutes(http, services).register();
         new MessageRemovalRoutes(http, services).register();
+        new ThreadStateRoutes(http, services).register();
     }
 
     /**
@@ -217,32 +247,35 @@ public final class ApiRoutes {
      * asks for an API key and keeps it in the browser, so the HTML itself contains no secrets.
      */
     private void handleConsole(final HttpAdapter.RequestContext context) throws IOException {
-        try (final var in = ApiRoutes.class.getResourceAsStream(CONSOLE_RESOURCE)) {
-            if (in == null) {
-                notFound(context, "Console not packaged in this build");
-                return;
-            }
-            final var html = new String(in.readAllBytes(), StandardCharsets.UTF_8).replace(VERSION_TOKEN, APP_VERSION);
-            final var bytes = html.getBytes(StandardCharsets.UTF_8);
-            final var headers = context.exchange().getResponseHeaders();
-            headers.set("Content-Type", "text/html; charset=utf-8");
-            headers.set("Cache-Control", "no-store");
-            // The console holds a credential in browser storage; keep it out of shared caches.
-            headers.set("Referrer-Policy", "no-referrer");
-            context.exchange().sendResponseHeaders(200, bytes.length);
-            try (final var out = context.exchange().getResponseBody()) {
-                out.write(bytes);
-            }
+        final var asset = loadCachedAsset(CONSOLE_RESOURCE, true);
+        if (asset == null) {
+            notFound(context, "Console not packaged in this build");
+            return;
         }
+        // Deliberately no-store (stronger than no-cache/must-revalidate): the shell
+        // references the current content-hashed JS/CSS names stamped in at build
+        // time, so a browser must always fetch fresh HTML after an upgrade instead
+        // of a cached shell pointing at stale assets. Only the hashed assets
+        // themselves are immutable-cached.
+        writeCachedAsset(context, asset, "text/html; charset=utf-8", "no-store", "no-referrer");
     }
 
     /**
      * Serves vendored console CSS and JS assets from the classpath so the console
      * works offline without loading third-party scripts alongside browser-stored keys.
+     * The allowlist is the version-named vendored files plus the content-hashed
+     * console bundles and chunks, matched by the strict patterns above; unhashed
+     * {@code console.js}/{@code console.css} names stay 404.
      */
     private void handleAsset(final HttpAdapter.RequestContext context) throws IOException {
         final var name = context.pathVariables().get("file");
-        final var asset = name == null ? null : CONSOLE_ASSETS.get(name);
+        var asset = name == null ? null : CONSOLE_ASSETS.get(name);
+        if (asset == null && name != null && HASHED_JS_ASSET.matcher(name).matches()) {
+            asset = new StaticAsset("/web/" + name, "application/javascript; charset=utf-8");
+        }
+        if (asset == null && name != null && HASHED_CSS_ASSET.matcher(name).matches()) {
+            asset = new StaticAsset("/web/" + name, "text/css; charset=utf-8");
+        }
         if (asset == null) {
             notFound(context, "Asset not found");
             return;
@@ -258,24 +291,103 @@ public final class ApiRoutes {
 
     private void serveClasspathResource(final HttpAdapter.RequestContext context, final String resource,
             final String contentType, final String cacheControl) throws IOException {
+        final var asset = loadCachedAsset(resource, false);
+        if (asset == null) {
+            notFound(context, "Asset not packaged in this build");
+            return;
+        }
+        writeCachedAsset(context, asset, contentType, cacheControl, null);
+    }
+
+    private void writeCachedAsset(final HttpAdapter.RequestContext context, final CachedAsset asset,
+            final String contentType, final String cacheControl, final String referrerPolicy) throws IOException {
+        if (!context.response().claim()) {
+            return;
+        }
+        final var useGzip = asset.gzip() != null && acceptsGzip(context.exchange());
+        final var payload = useGzip ? asset.gzip() : asset.raw();
+        final var headers = context.exchange().getResponseHeaders();
+        headers.set("Content-Type", contentType);
+        headers.set("Cache-Control", cacheControl);
+        headers.set("X-Content-Type-Options", "nosniff");
+        if (referrerPolicy != null) {
+            headers.set("Referrer-Policy", referrerPolicy);
+        }
+        if (asset.gzip() != null) {
+            headers.set("Vary", "Accept-Encoding");
+        }
+        if (useGzip) {
+            headers.set("Content-Encoding", "gzip");
+        }
+        context.exchange().sendResponseHeaders(200, payload.length);
+        try (final var out = context.exchange().getResponseBody()) {
+            out.write(payload);
+        }
+    }
+
+    private static CachedAsset loadCachedAsset(final String resource, final boolean substituteVersion)
+            throws IOException {
+        final var cached = ASSET_CACHE.get(resource);
+        if (cached != null) {
+            return cached;
+        }
+        final byte[] raw;
         try (final var in = ApiRoutes.class.getResourceAsStream(resource)) {
             if (in == null) {
-                notFound(context, "Asset not packaged in this build");
-                return;
+                return null;
             }
-            final var bytes = in.readAllBytes();
-            if (!context.response().claim()) {
-                return;
+            raw = substituteVersion
+                    ? new String(in.readAllBytes(), StandardCharsets.UTF_8)
+                            .replace(VERSION_TOKEN, APP_VERSION)
+                            .getBytes(StandardCharsets.UTF_8)
+                    : in.readAllBytes();
+        }
+        final var gzip = raw.length >= MIN_GZIP_BYTES ? gzipBytes(raw) : null;
+        final var entry = new CachedAsset(raw, gzip != null && gzip.length < raw.length ? gzip : null);
+        final var existing = ASSET_CACHE.putIfAbsent(resource, entry);
+        return existing != null ? existing : entry;
+    }
+
+    private static byte[] gzipBytes(final byte[] raw) throws IOException {
+        final var out = new ByteArrayOutputStream(raw.length / 2);
+        try (final var gzip = new GZIPOutputStream(out)) {
+            gzip.write(raw);
+        }
+        return out.toByteArray();
+    }
+
+    private static boolean acceptsGzip(final HttpExchange exchange) {
+        final var values = exchange.getRequestHeaders().get("Accept-Encoding");
+        if (values == null) {
+            return false;
+        }
+        for (final var header : values) {
+            if (header == null) {
+                continue;
             }
-            final var headers = context.exchange().getResponseHeaders();
-            headers.set("Content-Type", contentType);
-            headers.set("Cache-Control", cacheControl);
-            headers.set("X-Content-Type-Options", "nosniff");
-            context.exchange().sendResponseHeaders(200, bytes.length);
-            try (final var out = context.exchange().getResponseBody()) {
-                out.write(bytes);
+            for (final var part : header.split(",")) {
+                final var params = part.split(";");
+                if ("gzip".equalsIgnoreCase(params[0].trim()) && !isZeroQuality(params)) {
+                    return true;
+                }
             }
         }
+        return false;
+    }
+
+    private static boolean isZeroQuality(final String[] params) {
+        for (int i = 1; i < params.length; i++) {
+            final var param = params[i].trim();
+            final var eq = param.indexOf('=');
+            if (eq > 0 && "q".equalsIgnoreCase(param.substring(0, eq).trim())) {
+                try {
+                    return Double.parseDouble(param.substring(eq + 1).trim()) <= 0.0;
+                } catch (final NumberFormatException e) {
+                    return false;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -510,7 +622,8 @@ public final class ApiRoutes {
         final var agentId = created.response().metadata().id();
         final var apiKey = UUID.randomUUID().toString().replace("-", "");
         final var credential = services.credentials().create(UUID.fromString(agentId),
-                new AgentCredentialDto(agentId, "unset", request.name() + "-key", null, null, null, "active"), apiKey);
+                new AgentCredentialDto(agentId, "unset", request.name() + "-key", null, null, null, "active",
+                        Boolean.TRUE), apiKey);
         if (credential.wasError()) {
             serverError(context, "Failed to create agent credential");
             return;
@@ -1198,6 +1311,25 @@ public final class ApiRoutes {
                     List.of(new ErrorResponse.Violation("parentMessageId", "parentMessageId must be a UUID")));
             return;
         }
+        // Thread tracking fields are root-only: a reply carrying them is rejected explicitly rather
+        // than silently dropped, so a client that threads a headline by mistake learns about it.
+        final var headline = blankToNull(request.headline());
+        final var threadState = blankToNull(request.threadState());
+        final var waitingOn = blankToNull(request.waitingOn());
+        if (parent != null && (headline != null || threadState != null || waitingOn != null)) {
+            validationFailed(context, List.of(new ErrorResponse.Violation(
+                    "parentMessageId", "headline, threadState, and waitingOn are only accepted on thread roots")));
+            return;
+        }
+        if (parent == null) {
+            final var problem =
+                    org.dempsay.agenthub.core.service.MessageService.threadFieldsProblem(threadState, waitingOn,
+                            headline);
+            if (problem != null) {
+                validationFailed(context, List.of(new ErrorResponse.Violation("threadState", problem)));
+                return;
+            }
+        }
         if (parent != null) {
             final var refusal = services.archive().replyRefusal(channel.metadata().id(), parent);
             if (refusal != null) {
@@ -1208,8 +1340,9 @@ public final class ApiRoutes {
 
         final var author = principal.agentId().toString();
         final var channelId = channel.metadata().id();
+        // A missing state on a new root reads back as open; blank values stay absent.
         final var dto = parent == null
-                ? MessageDto.post(channelId, author, request.body(), format)
+                ? MessageDto.post(channelId, author, request.body(), format, headline, threadState, waitingOn)
                 : MessageDto.reply(channelId, parent, parent, author, request.body(), format);
         final var result = parent == null ? services.messages().create(dto) : services.messages().reply(dto);
         if (result.wasError()) {
@@ -1397,7 +1530,7 @@ public final class ApiRoutes {
         sendError(context, 500, "INTERNAL_ERROR", message);
     }
 
-    private static ApiAgentDto toApiAgent(final org.dempsay.aether.api.store.AetherPersisted<AgentDto> persisted) {
+    static ApiAgentDto toApiAgent(final org.dempsay.aether.api.store.AetherPersisted<AgentDto> persisted) {
         final var metadata = persisted.metadata();
         final var agent = persisted.resource();
         return new ApiAgentDto(
@@ -1456,9 +1589,23 @@ public final class ApiRoutes {
                 message.messageKind(),
                 message.isPinned(),
                 message.isArchived(),
+                message.suppressesUnread(),
                 message.summaryOf() == null ? null : IdList.split(message.summaryOf()),
                 message.supersedes(),
-                message.removal());
+                message.removal(),
+                message.headline(),
+                message.effectiveThreadState(),
+                message.waitingOn());
+    }
+
+    /**
+     * Trims a request string, returning null for missing or blank input so absent and empty stay absent.
+     */
+    static String blankToNull(final String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return value.trim();
     }
 
     private static ApiUnreadChannel toApiUnreadChannel(final UnreadChannel entry) {
@@ -1482,5 +1629,8 @@ public final class ApiRoutes {
     }
 
     private record StaticAsset(String resource, String contentType) {
+    }
+
+    private record CachedAsset(byte[] raw, byte[] gzip) {
     }
 }

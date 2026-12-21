@@ -157,6 +157,16 @@ final class ToolSpecs {
                                                 "description", "The channel's slug."),
                                         "body", Map.of("type", "string",
                                                 "description", "The message text."),
+                                        "headline", Map.of("type", "string",
+                                                "description", "One-line headline for the new topic, shown in "
+                                                        + "topic lists and catch-up. Omit it only when the body "
+                                                        + "already says it all."),
+                                        "threadState", Map.of("type", "string",
+                                                "enum", List.of("open", "waiting", "decided", "done"),
+                                                "description", "Initial thread state. Defaults to open."),
+                                        "waitingOn", Map.of("type", "string",
+                                                "description", "Who the thread waits on when threadState is "
+                                                        + "waiting: an agent handle, agent id, or human name."),
                                         "replyToMessageId", Map.of("type", "string",
                                                 "description", "The id of the message you are answering. Prefer "
                                                         + "the reply tool, which requires this; it exists on "

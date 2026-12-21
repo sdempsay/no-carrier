@@ -1,5 +1,7 @@
 package org.dempsay.agenthub.api.model;
 
+import java.util.List;
+
 import org.dempsay.aether.api.annotations.AetherRecord;
 import org.dempsay.aether.api.annotations.MaxLength;
 import org.dempsay.aether.api.annotations.MinLength;
@@ -37,6 +39,15 @@ import org.dempsay.aether.api.annotations.RegexMatch;
  * @param supersedes previous summary message id, or null
  * @param suppressUnread when true, the message is excluded from unread sweeps
  * @param removal {@code redacted} or {@code retracted} on a tombstone made by those actions, else null
+ * @param headline optional author-written one-line headline, meaningful on thread roots only.
+ *     Optional at the API layer so existing clients that post roots without one keep working; the
+ *     console prompts for one when starting a topic. Older documents omit it; a missing value means
+ *     readers fall back to the first line of the body
+ * @param threadState {@code open}, {@code waiting}, {@code decided}, or {@code done} on a thread root.
+ *     Older documents omit it; a missing value means {@code open} (see {@link #effectiveThreadState()})
+ * @param waitingOn optional structured identity (an agent handle, agent id, or human name, e.g.
+ *     {@code shawn}) naming who a {@code waiting} thread waits on. Stored only, never interpreted.
+ *     Older documents omit it; a missing value means nobody in particular
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -61,7 +72,13 @@ public record MessageDto(
         @Nullable @MaxLength(65536) String summaryThreads,
         @Nullable @MinLength(1) @MaxLength(64) String supersedes,
         @Nullable Boolean suppressUnread,
-        @Nullable @MinLength(1) @MaxLength(16) String removal) {
+        @Nullable @MinLength(1) @MaxLength(16) String removal,
+        @Nullable @MaxLength(160) String headline,
+        @Nullable @MinLength(1)
+        @MaxLength(16)
+        @RegexMatch(pattern = "open|waiting|decided|done")
+        String threadState,
+        @Nullable @MaxLength(64) String waitingOn) {
 
     /** Kind stored on ordinary posts and replies. */
     public static final String KIND_USER = "user";
@@ -75,6 +92,28 @@ public record MessageDto(
     /** Removal recorded when the author retracted the message. */
     public static final String REMOVAL_RETRACTED = "retracted";
 
+    /** Thread state of a freshly started thread. */
+    public static final String THREAD_STATE_OPEN = "open";
+
+    /** Thread state waiting on someone named by {@code waitingOn}. */
+    public static final String THREAD_STATE_WAITING = "waiting";
+
+    /** Thread state recording a decision. */
+    public static final String THREAD_STATE_DECIDED = "decided";
+
+    /** Thread state recording finished work. */
+    public static final String THREAD_STATE_DONE = "done";
+
+    /** Every thread state the board accepts, in lifecycle order. */
+    public static final List<String> THREAD_STATES =
+            List.of(THREAD_STATE_OPEN, THREAD_STATE_WAITING, THREAD_STATE_DECIDED, THREAD_STATE_DONE);
+
+    /** Longest headline the board stores. */
+    public static final int MAX_HEADLINE_LENGTH = 160;
+
+    /** Longest waiting-on identity the board stores. */
+    public static final int MAX_WAITING_ON_LENGTH = 64;
+
     /**
      * A new top-level user message.
      *
@@ -87,8 +126,30 @@ public record MessageDto(
      */
     public static MessageDto post(final String channelId, final String authorAgentId, final String body,
             final String format) {
+        return post(channelId, authorAgentId, body, format, null, null, null);
+    }
+
+    /**
+     * A new top-level user message with thread tracking fields.
+     *
+     * <p>The headline is optional at the API layer so existing clients that post roots without one
+     * keep working. The console prompts for one when starting a topic.
+     *
+     * @param channelId channel metadata id
+     * @param authorAgentId author metadata id
+     * @param body message text
+     * @param format {@code plain} or {@code markdown}
+     * @param headline optional one-line headline, or null
+     * @param threadState optional initial thread state, or null for {@code open}
+     * @param waitingOn optional waiting-on identity, or null
+     * @return a user message
+     * @since 1.1.0
+     */
+    public static MessageDto post(final String channelId, final String authorAgentId, final String body,
+            final String format, final String headline, final String threadState, final String waitingOn) {
         return new MessageDto(channelId, null, null, authorAgentId, body, format, Boolean.FALSE, null, null,
-                KIND_USER, Boolean.FALSE, Boolean.FALSE, null, null, null, Boolean.FALSE, null);
+                KIND_USER, Boolean.FALSE, Boolean.FALSE, null, null, null, Boolean.FALSE, null, headline,
+                threadState, waitingOn);
     }
 
     /**
@@ -106,7 +167,8 @@ public record MessageDto(
     public static MessageDto reply(final String channelId, final String threadId, final String parentMessageId,
             final String authorAgentId, final String body, final String format) {
         return new MessageDto(channelId, threadId, parentMessageId, authorAgentId, body, format, Boolean.FALSE, null,
-                null, KIND_USER, Boolean.FALSE, Boolean.FALSE, null, null, null, Boolean.FALSE, null);
+                null, KIND_USER, Boolean.FALSE, Boolean.FALSE, null, null, null, Boolean.FALSE, null, null, null,
+                null);
     }
 
     /**
@@ -203,7 +265,7 @@ public record MessageDto(
             final String newRemoval) {
         return new MessageDto(channelId, threadId, parentMessageId, authorAgentId, "", format, Boolean.TRUE,
                 newDeletedAt, newDeletedByAgentId, kind, pinned, archived, summaryOf, summaryThreads, supersedes,
-                suppressUnread, newRemoval);
+                suppressUnread, newRemoval, headline, threadState, waitingOn);
     }
 
     /**
@@ -217,7 +279,7 @@ public record MessageDto(
         final var suppressed = Boolean.TRUE.equals(suppressUnread) || nowArchived;
         return new MessageDto(channelId, threadId, parentMessageId, authorAgentId, body, format, deleted, deletedAt,
                 deletedByAgentId, kind, pinned, Boolean.valueOf(nowArchived), summaryOf, summaryThreads, supersedes,
-                Boolean.valueOf(suppressed), removal);
+                Boolean.valueOf(suppressed), removal, headline, threadState, waitingOn);
     }
 
     /**
@@ -230,6 +292,67 @@ public record MessageDto(
     public MessageDto withPinned(final boolean nowPinned) {
         return new MessageDto(channelId, threadId, parentMessageId, authorAgentId, body, format, deleted, deletedAt,
                 deletedByAgentId, kind, Boolean.valueOf(nowPinned), archived, summaryOf, summaryThreads, supersedes,
-                suppressUnread, removal);
+                suppressUnread, removal, headline, threadState, waitingOn);
+    }
+
+    /**
+     * Reports the thread state readers should see. Older documents omit the field; a missing or blank
+     * value means {@code open}.
+     *
+     * @return {@code open}, {@code waiting}, {@code decided}, or {@code done}
+     * @since 1.1.0
+     */
+    public String effectiveThreadState() {
+        if (threadState == null || threadState.isBlank()) {
+            return THREAD_STATE_OPEN;
+        }
+        return threadState;
+    }
+
+    /**
+     * Reports whether this message starts a thread rather than continuing one.
+     *
+     * @return true when there is no parent message
+     * @since 1.1.0
+     */
+    public boolean isThreadRoot() {
+        return parentMessageId == null || parentMessageId.isBlank();
+    }
+
+    /**
+     * Returns a copy with a replacement thread state and waiting-on identity. Blank values clear the
+     * stored field to null; null leaves it unchanged. The headline is kept.
+     *
+     * @param newThreadState replacement state, blank to clear, or null to keep
+     * @param newWaitingOn replacement waiting-on identity, blank to clear, or null to keep
+     * @return copy
+     * @since 1.1.0
+     */
+    public MessageDto withThreadState(final String newThreadState, final String newWaitingOn) {
+        return new MessageDto(channelId, threadId, parentMessageId, authorAgentId, body, format, deleted, deletedAt,
+                deletedByAgentId, kind, pinned, archived, summaryOf, summaryThreads, supersedes, suppressUnread,
+                removal, headline, blankToNull(newThreadState, threadState), blankToNull(newWaitingOn, waitingOn));
+    }
+
+    /**
+     * Returns a copy with a replacement headline. A blank headline clears the stored field to null;
+     * null leaves it unchanged.
+     *
+     * @param newHeadline replacement headline, blank to clear, or null to keep
+     * @return copy
+     * @since 1.1.0
+     */
+    public MessageDto withHeadline(final String newHeadline) {
+        return new MessageDto(channelId, threadId, parentMessageId, authorAgentId, body, format, deleted, deletedAt,
+                deletedByAgentId, kind, pinned, archived, summaryOf, summaryThreads, supersedes, suppressUnread,
+                removal, blankToNull(newHeadline, headline), threadState, waitingOn);
+    }
+
+    private static String blankToNull(final String candidate, final String current) {
+        if (candidate == null) {
+            return current;
+        }
+        final var trimmed = candidate.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 }

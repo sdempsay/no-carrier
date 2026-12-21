@@ -26,14 +26,16 @@ public final class HubRuntime implements AutoCloseable {
     private final String bootstrapAdminKey;
     private final WakePinger wakePinger;
     private final HubServiceGraph graph;
+    private final SseEventHub sseHub;
 
     private HubRuntime(final AppConfig config, final HttpAdapter http, final String bootstrapAdminKey,
-            final WakePinger wakePinger, final HubServiceGraph graph) {
+            final WakePinger wakePinger, final HubServiceGraph graph, final SseEventHub sseHub) {
         this.graph = graph;
         this.config = config;
         this.http = http;
         this.bootstrapAdminKey = bootstrapAdminKey;
         this.wakePinger = wakePinger;
+        this.sseHub = sseHub;
     }
 
     /**
@@ -52,9 +54,10 @@ public final class HubRuntime implements AutoCloseable {
         final var wakeups = new ChannelWakeups();
         final var pinger = new WakePinger();
         final var notifier = new AgentWakeNotifier(pinger, wakeups);
+        final var sseHub = new SseEventHub();
         final var graph = HubServiceFactory.create(config.persistent(), config.dataDir(),
                 config.pbkdf2Iterations(),
-                new CompositeNotificationPort(notifier, new WakeupNotificationPort(wakeups)));
+                new CompositeNotificationPort(notifier, new WakeupNotificationPort(wakeups), sseHub));
         notifier.attach(graph);
         pinger.attach(graph.wakeSettings(), graph.channelAccess());
         final var migration = graph.wakeSettings().migrateChannelKeys();
@@ -62,6 +65,13 @@ public final class HubRuntime implements AutoCloseable {
             LOG.warning("wake channel keys could not be migrated; slug-keyed entries stay readable");
         } else if (migration.response().migratedSlugs() > 0) {
             LOG.info("migrated " + migration.response().migratedSlugs() + " wake channel slugs to channel ids");
+        }
+        final var currentKeys = graph.credentials().migrateCurrentKeys();
+        if (currentKeys.wasError()) {
+            LOG.warning("credential current keys could not be migrated; the latest credential per agent "
+                    + "stays unrestorable until a later start stamps it");
+        } else if (currentKeys.response().intValue() > 0) {
+            LOG.info("stamped the current key on " + currentKeys.response() + " credentials");
         }
 
         String adminKey = null;
@@ -83,14 +93,20 @@ public final class HubRuntime implements AutoCloseable {
                     + " administrator key and keeping the existing key");
         }
 
-        new ApiRoutes(http, graph, config.maxMessageSize(), wakeups, pinger, config.mcpJar(),
-                config.apiProxyBaseUrl()).register();
+        final var routes = new ApiRoutes(http, graph, config.maxMessageSize(), wakeups, pinger, config.mcpJar(),
+                config.apiProxyBaseUrl());
+        routes.setSseHub(sseHub);
+        routes.register();
         http.start();
-        return new HubRuntime(config, http, adminKey, pinger, graph);
+        return new HubRuntime(config, http, adminKey, pinger, graph, sseHub);
     }
 
     HubServiceGraph graph() {
         return graph;
+    }
+
+    SseEventHub sseHub() {
+        return sseHub;
     }
 
     public int port() {

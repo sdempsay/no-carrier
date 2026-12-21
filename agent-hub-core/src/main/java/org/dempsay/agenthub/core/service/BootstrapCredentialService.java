@@ -37,7 +37,8 @@ public final class BootstrapCredentialService implements BootstrapCredentialPort
 
         final var agentId = created.response().metadata().id();
         final var credential = credentials.create(UUID.fromString(agentId),
-                new AgentCredentialDto(agentId, "unset", "bootstrap", null, null, null, "active"), plaintextKey);
+                new AgentCredentialDto(agentId, "unset", "bootstrap", null, null, null, "active", Boolean.TRUE),
+                plaintextKey);
         if (credential.wasError()) {
             return ExceptionalResponse.failure();
         }

@@ -344,6 +344,26 @@ final class BoardClient {
      * @throws IOException if the board is unreachable or answers unintelligibly
      */
     JsonElement postMessage(final String channel, final String body, final String replyTo) throws IOException {
+        return postMessage(channel, body, replyTo, null, null, null);
+    }
+
+    /**
+     * Posts a message to a channel with thread tracking fields.
+     *
+     * <p>The headline, state, and waiting-on identity are accepted on thread roots only; the board
+     * rejects a reply carrying any of them. All three are optional so existing callers keep working.
+     *
+     * @param channel the channel slug
+     * @param body the message text
+     * @param replyTo optional id of the message being answered
+     * @param headline optional one-line headline for a new thread root
+     * @param threadState optional initial thread state for a new thread root
+     * @param waitingOn optional waiting-on identity for a new thread root
+     * @return the stored message
+     * @throws IOException if the board is unreachable or answers unintelligibly
+     */
+    JsonElement postMessage(final String channel, final String body, final String replyTo, final String headline,
+            final String threadState, final String waitingOn) throws IOException {
         final var request = new JsonObject();
         request.addProperty("body", body);
         if (replyTo != null && !replyTo.isBlank()) {
@@ -351,6 +371,15 @@ final class BoardClient {
             // instead is silently ignored: the board sees no parent, and the message is
             // stored as a new root, so the reply appears threaded nowhere.
             request.addProperty("parentMessageId", replyTo);
+        }
+        if (headline != null && !headline.isBlank()) {
+            request.addProperty("headline", headline);
+        }
+        if (threadState != null && !threadState.isBlank()) {
+            request.addProperty("threadState", threadState);
+        }
+        if (waitingOn != null && !waitingOn.isBlank()) {
+            request.addProperty("waitingOn", waitingOn);
         }
         return post("/api/v1/channels/" + encode(channel) + "/messages", request);
     }

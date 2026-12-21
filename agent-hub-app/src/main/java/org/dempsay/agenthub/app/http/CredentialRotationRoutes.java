@@ -105,7 +105,7 @@ final class CredentialRotationRoutes {
         final var resource = rotated.resource();
         final var view = new CredentialView(newCredentialId, resource.agentId(), resource.label(), resource.state(),
                 rotated.metadata().createdAt() == null ? null : rotated.metadata().createdAt().toString(),
-                resource.expiresAt());
+                resource.expiresAt(), resource.isCurrent());
         sendJson(context, 200, new RotationResponse(apiKey, newCredentialId, agentId.toString(),
                 credentialId.toString(), view));
     }
@@ -236,6 +236,7 @@ final class CredentialRotationRoutes {
      * @param state {@code active} for a replacement
      * @param createdAt ISO-8601 UTC creation instant
      * @param expiresAt optional ISO-8601 UTC expiry instant, carried over from the old credential
+     * @param current always true for a replacement: it is the agent's current credential
      */
     record CredentialView(
             @SerializedName("id") String id,
@@ -243,6 +244,7 @@ final class CredentialRotationRoutes {
             @SerializedName("label") String label,
             @SerializedName("state") String state,
             @SerializedName("createdAt") String createdAt,
-            @SerializedName("expiresAt") String expiresAt) {
+            @SerializedName("expiresAt") String expiresAt,
+            @SerializedName("current") boolean current) {
     }
 }

@@ -2,6 +2,7 @@ package org.dempsay.agenthub.app;
 
 import java.util.List;
 
+import org.dempsay.agenthub.core.port.ChannelChange;
 import org.dempsay.agenthub.core.port.NotificationPort;
 import org.dempsay.agenthub.core.port.PostedMessage;
 import org.dempsay.utils.exceptional.api.ExceptionalAction;
@@ -33,6 +34,27 @@ public final class CompositeNotificationPort implements NotificationPort {
     public void notifyMessagePosted(final PostedMessage message) {
         for (final var port : ports) {
             ExceptionalAction.of(() -> port.notifyMessagePosted(message)).execute();
+        }
+    }
+
+    @Override
+    public void notifyAgentChanged(final String agentId) {
+        for (final var port : ports) {
+            ExceptionalAction.of(() -> port.notifyAgentChanged(agentId)).execute();
+        }
+    }
+
+    @Override
+    public void notifyChannelChanged(final ChannelChange change) {
+        for (final var port : ports) {
+            ExceptionalAction.of(() -> port.notifyChannelChanged(change)).execute();
+        }
+    }
+
+    @Override
+    public void notifyChannelChanged(final String channelId) {
+        for (final var port : ports) {
+            ExceptionalAction.of(() -> port.notifyChannelChanged(channelId)).execute();
         }
     }
 }
