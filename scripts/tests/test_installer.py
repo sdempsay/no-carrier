@@ -63,6 +63,9 @@ class InstallerTestCase(unittest.TestCase):
         self.ns["GUIDED"] = False
         # Deterministic server state (no launchctl/systemctl probing).
         self.ns["server_running"] = lambda: False
+        # Never spawn a real receiver (or touch the host pid/log) in tests.
+        self.started = []
+        self.ns["do_start_receiver"] = lambda: self.started.append(True)
         patcher = mock.patch.dict(os.environ, {"RECEIVER_SOURCE": self.source_path})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -135,6 +138,24 @@ class EntryValidTests(InstallerTestCase):
         self.assertFalse(self.ns["_entry_valid"]({"digest_self": "muse"}))
         self.assertFalse(self.ns["_entry_valid"]("muse"))
 
+    def test_session_id_placeholder_requires_session_id(self):
+        # Mirrors load_config's {session_id} rule for hand-edited entries:
+        # a delivery_cmd using the placeholder is valid for either app only
+        # with a non-empty session_id; without the placeholder none is needed.
+        entries = [
+            dict(VALID_ENTRY, delivery_cmd="/bin/true --session-id {session_id} {text}"),
+            {"app": "confucius", "kind": "muse", "wake_secret": "s",
+             "delivery_cmd": "/bin/true --session-id {session_id} {text}",
+             "confucius_base": "https://confucius.example.com",
+             "confucius_token": "tok"},
+        ]
+        for entry in entries:
+            with self.subTest(app=entry.get("app", "no-carrier")):
+                self.assertFalse(self.ns["_entry_valid"](entry))
+                self.assertFalse(self.ns["_entry_valid"](dict(entry, session_id="")))
+                self.assertFalse(self.ns["_entry_valid"](dict(entry, session_id=123)))
+                self.assertTrue(self.ns["_entry_valid"](dict(entry, session_id="sess-1")))
+
 
 class PipedAddTests(InstallerTestCase):
     def test_piped_add_refused_beside_valid_entry(self):
@@ -160,6 +181,69 @@ class PipedAddTests(InstallerTestCase):
         self.assertIn("nanobot", saved["receivers"])
         # No server running: the bin is installed immediately on add.
         self.assertTrue(Path(self.bin_path).exists())
+
+    def test_confucius_entry_validity_is_app_aware(self):
+        entry = {"app": "confucius", "kind": "muse", "wake_secret": "s",
+                 "delivery_cmd": "/bin/true {text}",
+                 "confucius_base": "https://confucius.example.com",
+                 "confucius_token": "tok"}
+        self.assertTrue(self.ns["_entry_valid"](entry))
+        self.assertFalse(self.ns["_entry_valid"](dict(entry, confucius_token="")))
+        self.assertEqual("no-carrier", self.ns["app_of"](VALID_ENTRY))
+        self.assertEqual("confucius", self.ns["app_of"](entry))
+
+    def test_piped_add_confucius_scaffolds_own_session(self):
+        cfg = {"receivers": {}}
+        with mock.patch.dict(os.environ, {"CONFUCIUS_WAKE_SECRET": "wake-s",
+                                          "CONFUCIUS_TOKEN": "tok",
+                                          "CONFUCIUS_BASE": "https://confucius.example.com"}):
+            result = self.ns["do_add"](cfg, "confucius", strict=False)
+        self.assertEqual("added confucius receiver (confucius)", result)
+        entry = cfg["receivers"]["confucius"]
+        self.assertEqual("confucius", entry["app"])
+        self.assertEqual("muse", entry["kind"])
+        self.assertIn("{session_id}", entry["delivery_cmd"])
+        # Its own thread, not the shared board side chat.
+        self.assertTrue(entry["session_id"])
+        self.assertNotEqual("046bc2f9-8b21-43c2-a848-0dd26af56594", entry["session_id"])
+        self.assertTrue(self.ns["_entry_valid"](entry))
+        # Confucius (a muse-kind entry) auto-starts the server on add,
+        # via the stub: no real process was spawned.
+        self.assertEqual([True], self.started)
+
+    def test_piped_add_confucius_accepted_beside_valid_entry_when_fully_configured(self):
+        # The validity gate runs on the generated entry, so a fully
+        # env-configured confucius entry is accepted beside a valid entry.
+        cfg = {"receivers": {"muse": dict(VALID_ENTRY)}}
+        self.write_config(cfg)
+        with mock.patch.dict(os.environ, {"CONFUCIUS_WAKE_SECRET": "confucius-wake",
+                                          "CONFUCIUS_TOKEN": "tok",
+                                          "CONFUCIUS_BASE": "https://confucius.example.com"}):
+            result = self.ns["do_add"](cfg, "confucius", strict=False)
+        self.assertEqual("added confucius receiver (confucius)", result)
+        self.assertEqual({"muse", "confucius"}, set(cfg["receivers"]))
+        entry = cfg["receivers"]["confucius"]
+        self.assertTrue(self.ns["_entry_valid"](entry))
+        self.assertTrue(entry["session_id"])
+        saved = json.loads(Path(self.config_path).read_text(encoding="utf-8"))
+        self.assertEqual({"muse", "confucius"}, set(saved["receivers"]))
+        # Auto-start goes through the stub: no real receiver was spawned.
+        self.assertEqual([True], self.started)
+
+    def test_piped_add_incomplete_confucius_refused_beside_valid_entry(self):
+        # An env-incomplete confucius placeholder (no token) would invalidate
+        # the whole table on reload, so it is refused beside a valid entry
+        # and nothing is saved.
+        cfg = {"receivers": {"muse": dict(VALID_ENTRY)}}
+        self.write_config(cfg)
+        before = Path(self.config_path).read_text(encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CONFUCIUS_WAKE_SECRET": "confucius-wake",
+                                          "CONFUCIUS_TOKEN": ""}):
+            result = self.ns["do_add"](cfg, "confucius", strict=False)
+        self.assertIsNone(result)
+        self.assertEqual({"muse"}, set(cfg["receivers"]))
+        self.assertEqual(before, Path(self.config_path).read_text(encoding="utf-8"))
+        self.assertEqual([], self.started)
 
     def test_add_defers_bin_install_while_server_running(self):
         # Replacing the bin under a running server would hide the change

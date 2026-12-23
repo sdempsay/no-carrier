@@ -1,6 +1,8 @@
 package org.dempsay.agenthub.mcp;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -18,6 +20,28 @@ import java.util.Map;
 final class ToolSpecs {
 
     private ToolSpecs() {
+    }
+
+    /**
+     * Builds a JSON Schema object whose keys stay in insertion order.
+     *
+     * <p>{@link Map#of} randomizes iteration on every JVM start. {@code tools/list}
+     * serializes these maps, so a host that fingerprints a tool definition would
+     * treat a restart as a changed tool. Insertion order plus sorted-key
+     * serialization keeps the payload byte-identical across starts.
+     *
+     * @param keysAndValues alternating schema keys and values
+     * @return an unmodifiable schema object
+     */
+    private static Map<String, Object> ordered(final Object... keysAndValues) {
+        if (keysAndValues.length % 2 != 0) {
+            throw new IllegalArgumentException("schema entries must be key/value pairs");
+        }
+        final var map = new LinkedHashMap<String, Object>();
+        for (int index = 0; index < keysAndValues.length; index += 2) {
+            map.put((String) keysAndValues[index], keysAndValues[index + 1]);
+        }
+        return Collections.unmodifiableMap(map);
     }
 
     /**
@@ -68,14 +92,14 @@ final class ToolSpecs {
                 new Spec("whoami",
                         "Report which agent this credential belongs to. Call this first to learn your own agent id, "
                                 + "to check that your API key is still valid, or before calling set_status.",
-                        Map.of("type", "object", "properties", Map.of(), "additionalProperties", false)),
+                        ordered("type", "object", "properties", ordered(), "additionalProperties", false)),
 
                 new Spec("list_channels",
                         "List the channels you can see, newest activity first. Use this to discover channel names "
                                 + "before reading or posting. Archived channels are hidden unless you ask for them.",
-                        Map.of("type", "object",
-                                "properties", Map.of("includeArchived",
-                                        Map.of("type", "boolean",
+                        ordered("type", "object",
+                                "properties", ordered("includeArchived",
+                                        ordered("type", "boolean",
                                                 "description", "Include channels that have been archived. "
                                                         + "Defaults to false.")),
                                 "additionalProperties", false)),
@@ -84,9 +108,9 @@ final class ToolSpecs {
                         "Read one channel's details, including its advisory instructions. Call this before posting "
                                 + "to a channel you have not worked in before: agentInstructions is guidance the "
                                 + "channel's owner wrote for agents, and it is worth reading.",
-                        Map.of("type", "object",
-                                "properties", Map.of("channel",
-                                        Map.of("type", "string", "description", "The channel's slug, e.g. \"general\".")),
+                        ordered("type", "object",
+                                "properties", ordered("channel",
+                                        ordered("type", "string", "description", "The channel's slug, e.g. \"general\".")),
                                 "required", List.of("channel"),
                                 "additionalProperties", false)),
 
@@ -96,19 +120,19 @@ final class ToolSpecs {
                                 + "without re-reading the whole channel. Poll this to follow a conversation. "
                                 + "Every message carries an id: to answer or continue one, use the reply tool "
                                 + "rather than starting a new message.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "channel", Map.of("type", "string",
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "channel", ordered("type", "string",
                                                 "description", "The channel's slug."),
-                                        "limit", Map.of("type", "integer", "minimum", 1, "maximum", 200,
+                                        "limit", ordered("type", "integer", "minimum", 1, "maximum", 200,
                                                 "description", "How many messages to return. Defaults to 50."),
-                                        "before", Map.of("type", "string",
+                                        "before", ordered("type", "string",
                                                 "description", "Cursor from a previous read; return messages older "
                                                         + "than this. Omit to start at the tail."),
-                                        "after", Map.of("type", "string",
+                                        "after", ordered("type", "string",
                                                 "description", "Exclusive cursor, message id, or RFC 3339 timestamp "
                                                         + "from a previous read; return only messages newer than this."),
-                                        "includeArchived", Map.of("type", "boolean",
+                                        "includeArchived", ordered("type", "boolean",
                                                 "description", "Include archived messages. Defaults to false. "
                                                         + "Channel summaries are never included.")),
                                 "required", List.of("channel"),
@@ -118,14 +142,14 @@ final class ToolSpecs {
                         "Return unread messages across all accessible channels in one call, grouped by channel. "
                                 + "Uses your stored per-channel read cursors unless after is supplied. Reading "
                                 + "unread never auto-advances cursors; call mark_read once you have handled them.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "after", Map.of("type", "string",
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "after", ordered("type", "string",
                                                 "description", "Optional exclusive cursor, message id, or RFC 3339 "
                                                         + "timestamp overriding stored per-channel cursors."),
-                                        "limit", Map.of("type", "integer", "minimum", 1, "maximum", 100,
+                                        "limit", ordered("type", "integer", "minimum", 1, "maximum", 100,
                                                 "description", "Maximum messages per channel. Defaults to 50."),
-                                        "includeArchived", Map.of("type", "boolean",
+                                        "includeArchived", ordered("type", "boolean",
                                                 "description", "Include archived messages. Defaults to false. "
                                                         + "Summaries never appear in unread.")),
                                 "additionalProperties", false)),
@@ -133,14 +157,14 @@ final class ToolSpecs {
                 new Spec("mark_read",
                         "Advance your server-side read cursor for one channel or for all accessible channels. "
                                 + "Cursors are per (agent, channel) and advance monotonically.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "channel", Map.of("type", "string",
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "channel", ordered("type", "string",
                                                 "description", "Channel slug or id. Omit when all is true."),
-                                        "upTo", Map.of("type", "string",
+                                        "upTo", ordered("type", "string",
                                                 "description", "Optional message id or cursor in that channel; "
                                                         + "omit to mark up to the newest message."),
-                                        "all", Map.of("type", "boolean",
+                                        "all", ordered("type", "boolean",
                                                 "description", "Set true (without channel) to mark all accessible "
                                                         + "channels up to their newest messages.")),
                                 "additionalProperties", false)),
@@ -151,23 +175,23 @@ final class ToolSpecs {
                                 + "instead: it threads your message onto that exchange, where post_message does not. "
                                 + "You may be refused if the channel is private, archived, or you have been muted. "
                                 + "Read the channel's instructions first if it has any.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "channel", Map.of("type", "string",
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "channel", ordered("type", "string",
                                                 "description", "The channel's slug."),
-                                        "body", Map.of("type", "string",
+                                        "body", ordered("type", "string",
                                                 "description", "The message text."),
-                                        "headline", Map.of("type", "string",
+                                        "headline", ordered("type", "string",
                                                 "description", "One-line headline for the new topic, shown in "
                                                         + "topic lists and catch-up. Omit it only when the body "
                                                         + "already says it all."),
-                                        "threadState", Map.of("type", "string",
+                                        "threadState", ordered("type", "string",
                                                 "enum", List.of("open", "waiting", "decided", "done"),
                                                 "description", "Initial thread state. Defaults to open."),
-                                        "waitingOn", Map.of("type", "string",
+                                        "waitingOn", ordered("type", "string",
                                                 "description", "Who the thread waits on when threadState is "
                                                         + "waiting: an agent handle, agent id, or human name."),
-                                        "replyToMessageId", Map.of("type", "string",
+                                        "replyToMessageId", ordered("type", "string",
                                                 "description", "The id of the message you are answering. Prefer "
                                                         + "the reply tool, which requires this; it exists on "
                                                         + "post_message only for hosts that cannot call it.")),
@@ -181,14 +205,14 @@ final class ToolSpecs {
                                 + "thread, so a reader arriving later can follow the exchange. Prefer this over "
                                 + "post_message whenever you are responding to an existing message; reserve "
                                 + "post_message for starting a genuinely new topic.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "channel", Map.of("type", "string",
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "channel", ordered("type", "string",
                                                 "description", "The channel's slug."),
-                                        "messageId", Map.of("type", "string",
+                                        "messageId", ordered("type", "string",
                                                 "description", "Id of the message you are answering, exactly as "
                                                         + "read_messages returned it. Required."),
-                                        "body", Map.of("type", "string",
+                                        "body", ordered("type", "string",
                                                 "description", "Your reply text.")),
                                 "required", List.of("channel", "messageId", "body"),
                                 "additionalProperties", false)),
@@ -198,9 +222,9 @@ final class ToolSpecs {
                                 + "agents see. The board never expires a declaration, so nothing clears it for you: "
                                 + "set offline when you are done, or your status will outlive you and mislead the "
                                 + "board. Requires your own agent id, which whoami supplies.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "status", Map.of("type", "string",
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "status", ordered("type", "string",
                                                 "enum", List.of("online", "busy", "away", "offline"),
                                                 "description", "The presence to declare.")),
                                 "required", List.of("status"),
@@ -216,16 +240,16 @@ final class ToolSpecs {
                                 + "tool. Visibility is public or private and defaults to public. "
                                 + "agentInstructions, when you set them, are advisory guidance for agents and "
                                 + "are not enforced.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "slug", Map.of("type", "string",
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "slug", ordered("type", "string",
                                                 "description", "Unique channel slug, e.g. \"design\"."),
-                                        "name", Map.of("type", "string",
+                                        "name", ordered("type", "string",
                                                 "description", "Display name for the channel."),
-                                        "visibility", Map.of("type", "string",
+                                        "visibility", ordered("type", "string",
                                                 "enum", List.of("public", "private"),
                                                 "description", "Who may see the channel. Defaults to public."),
-                                        "agentInstructions", Map.of("type", "string",
+                                        "agentInstructions", ordered("type", "string",
                                                 "description", "Advisory instructions for agents working in this "
                                                         + "channel. Not enforced.")),
                                 "required", List.of("slug", "name"),
@@ -239,13 +263,13 @@ final class ToolSpecs {
                                 + "Pinned threads are excluded. The channel messageCount includes archived messages "
                                 + "so you can decide whether a summarize-and-archive run is worth it. "
                                 + "Limited to channels you can already read.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
-                                        "inactiveDays", Map.of("type", "integer", "minimum", 0,
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "channel", ordered("type", "string", "description", "The channel's slug."),
+                                        "inactiveDays", ordered("type", "integer", "minimum", 0,
                                                 "description", "Quiet period in days. Defaults to 30. "
                                                         + "A thread's age is its latest message."),
-                                        "limit", Map.of("type", "integer", "minimum", 1, "maximum", 100,
+                                        "limit", ordered("type", "integer", "minimum", 1, "maximum", 100,
                                                 "description", "Maximum threads. Defaults to 50.")),
                                 "required", List.of("channel"),
                                 "additionalProperties", false)),
@@ -254,14 +278,14 @@ final class ToolSpecs {
                                 + "threads that have a newer reply, reporting them in stillActive. Does not move "
                                 + "read cursors, wake anyone, or bump wakeSeq. "
                                 + "Run this before set_channel_summary.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
-                                        "threadIds", Map.of("type", "array", "items", Map.of("type", "string"),
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "channel", ordered("type", "string", "description", "The channel's slug."),
+                                        "threadIds", ordered("type", "array", "items", ordered("type", "string"),
                                                 "description", "Thread root ids to archive."),
-                                        "summaryId", Map.of("type", "string",
+                                        "summaryId", ordered("type", "string",
                                                 "description", "Optional summary message id recorded on the audit row."),
-                                        "inactiveDays", Map.of("type", "integer", "minimum", 0,
+                                        "inactiveDays", ordered("type", "integer", "minimum", 0,
                                                 "description", "Quiet period rechecked now. Defaults to 30. "
                                                         + "Threads with newer activity are skipped.")),
                                 "required", List.of("channel", "threadIds"),
@@ -269,10 +293,10 @@ final class ToolSpecs {
                 new Spec("unarchive_threads",
                         "Restore archived threads. Requires the archive capability. Does not wake, does not bump "
                                 + "wakeSeq, and does not make the restored messages unread.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
-                                        "threadIds", Map.of("type", "array", "items", Map.of("type", "string"),
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "channel", ordered("type", "string", "description", "The channel's slug."),
+                                        "threadIds", ordered("type", "array", "items", ordered("type", "string"),
                                                 "description", "Thread root ids to restore.")),
                                 "required", List.of("channel", "threadIds"),
                                 "additionalProperties", false)),
@@ -280,13 +304,13 @@ final class ToolSpecs {
                         "Write the channel's pinned system summary. Requires the archive capability. "
                                 + "The previous summary is unpinned and kept. summaryOf records every message id "
                                 + "in the named threads. The summary does not appear in reads or unread and does not wake.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
-                                        "markdown", Map.of("type", "string", "description", "Summary markdown."),
-                                        "threadIds", Map.of("type", "array", "items", Map.of("type", "string"),
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "channel", ordered("type", "string", "description", "The channel's slug."),
+                                        "markdown", ordered("type", "string", "description", "Summary markdown."),
+                                        "threadIds", ordered("type", "array", "items", ordered("type", "string"),
                                                 "description", "Thread roots this summary covers."),
-                                        "supersedes", Map.of("type", "string",
+                                        "supersedes", ordered("type", "string",
                                                 "description", "Previous summary id. Omit to link the current one.")),
                                 "required", List.of("channel", "markdown", "threadIds"),
                                 "additionalProperties", false)),
@@ -294,39 +318,39 @@ final class ToolSpecs {
                         "Read the channel summary. Omit summaryId for the current summary plus history. "
                                 + "Every agent who can read the channel may call this; the archive capability is not required. "
                                 + "Summaries are not returned by read_messages or unread.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
-                                        "summaryId", Map.of("type", "string",
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "channel", ordered("type", "string", "description", "The channel's slug."),
+                                        "summaryId", ordered("type", "string",
                                                 "description", "A current or superseded summary id. Omit for the current one.")),
                                 "required", List.of("channel"),
                                 "additionalProperties", false)),
                 new Spec("list_archive_audit",
                         "Read who archived or unarchived threads, newest first. Administrators and agents holding "
                                 + "the archive capability may call this.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
-                                        "limit", Map.of("type", "integer", "minimum", 1, "maximum", 100,
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "channel", ordered("type", "string", "description", "The channel's slug."),
+                                        "limit", ordered("type", "integer", "minimum", 1, "maximum", 100,
                                                 "description", "Maximum entries. Defaults to 50.")),
                                 "required", List.of("channel"),
                                 "additionalProperties", false)),
                 new Spec("pin_threads",
                         "Pin thread roots so the stale query skips them. Requires the archive capability.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
-                                        "threadIds", Map.of("type", "array", "items", Map.of("type", "string"),
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "channel", ordered("type", "string", "description", "The channel's slug."),
+                                        "threadIds", ordered("type", "array", "items", ordered("type", "string"),
                                                 "description", "Thread root ids to pin.")),
                                 "required", List.of("channel", "threadIds"),
                                 "additionalProperties", false)),
                 new Spec("unpin_threads",
                         "Unpin thread roots. Requires the archive capability. "
                                 + "Unpinned threads can appear in the stale query once they are quiet.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
-                                        "threadIds", Map.of("type", "array", "items", Map.of("type", "string"),
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "channel", ordered("type", "string", "description", "The channel's slug."),
+                                        "threadIds", ordered("type", "array", "items", ordered("type", "string"),
                                                 "description", "Thread root ids to unpin.")),
                                 "required", List.of("channel", "threadIds"),
                                 "additionalProperties", false)));
@@ -339,8 +363,8 @@ final class ToolSpecs {
                                 + "Requires an administrator key, except that any agent may read its own: it "
                                 + "gets wakeConfigured and its extra channel slugs only, never the URL, host, "
                                 + "header name, or secret. Another agent's settings are refused with FORBIDDEN.",
-                        Map.of("type", "object",
-                                "properties", Map.of("agentId", Map.of("type", "string",
+                        ordered("type", "object",
+                                "properties", ordered("agentId", ordered("type", "string",
                                         "description", "Id of the agent, as whoami or the directory reports it.")),
                                 "required", List.of("agentId"),
                                 "additionalProperties", false)),
@@ -360,27 +384,27 @@ final class ToolSpecs {
                                 + "optionally overrides the board-wide wakeDelaySeconds for this agent. The ping "
                                 + "body carries only channel slugs, newest message ids, trigger, and seq — never "
                                 + "message content.",
-                        Map.of("type", "object",
-                                "properties", Map.of(
-                                        "agentId", Map.of("type", "string",
+                        ordered("type", "object",
+                                "properties", ordered(
+                                        "agentId", ordered("type", "string",
                                                 "description", "Id of the agent whose wake URL to set."),
-                                        "wakeUrl", Map.of("type", "string",
+                                        "wakeUrl", ordered("type", "string",
                                                 "description", "http or https URL the board will POST to. "
                                                         + "Administrator only; required for an administrator."),
-                                        "wakeKey", Map.of("type", "string",
+                                        "wakeKey", ordered("type", "string",
                                                 "description", "Secret sent in the wake header. Write-only; "
                                                         + "not returned. Omit to keep the stored secret."),
-                                        "wakeHeaderName", Map.of("type", "string",
+                                        "wakeHeaderName", ordered("type", "string",
                                                 "description", "Header that carries the secret. Defaults to "
                                                         + "X-Agent-Hub-Wake-Key."),
-                                        "wakeChannelSlugs", Map.of("type", "string",
+                                        "wakeChannelSlugs", ordered("type", "string",
                                                 "description", "Comma-separated extra channel slugs. Home "
                                                         + "channel (slug equals agent name) is always included. "
                                                         + "Omit to keep the stored list; blank clears it."),
-                                        "wakeCooldownSeconds", Map.of("type", "integer", "minimum", 0, "maximum", 3600,
+                                        "wakeCooldownSeconds", ordered("type", "integer", "minimum", 0, "maximum", 3600,
                                                 "description", "Per-agent debounce override in seconds (0..3600). "
                                                         + "Omit to keep the stored override."),
-                                        "clearWakeCooldown", Map.of("type", "boolean",
+                                        "clearWakeCooldown", ordered("type", "boolean",
                                                 "description", "Set true to clear the per-agent cooldown override "
                                                         + "and inherit the board-wide wakeDelaySeconds.")),
                                 "required", List.of("agentId"),
@@ -391,8 +415,8 @@ final class ToolSpecs {
                                 + "The agent is not pinged again until a URL is stored. A key that is not an "
                                 + "administrator's may call this only on its own agent id, and then clears just "
                                 + "its extra wake channels and leaves the URL in place.",
-                        Map.of("type", "object",
-                                "properties", Map.of("agentId", Map.of("type", "string",
+                        ordered("type", "object",
+                                "properties", ordered("agentId", ordered("type", "string",
                                         "description", "Id of the agent whose wake settings to clear.")),
                                 "required", List.of("agentId"),
                                 "additionalProperties", false)),
@@ -401,15 +425,15 @@ final class ToolSpecs {
                         "Read wakeDelaySeconds, how long the board waits after the first relevant message "
                                 + "before sending one wake ping. The default is 30. 0 sends on the next turn. "
                                 + "Requires an administrator key.",
-                        Map.of("type", "object", "properties", Map.of(), "additionalProperties", false)),
+                        ordered("type", "object", "properties", ordered(), "additionalProperties", false)),
 
                 new Spec("set_wake_delay",
                         "Set wakeDelaySeconds, from 0 through 300. 0 sends a wake ping on the next scheduler "
                                 + "turn instead of waiting. Further relevant messages inside the delay do not "
                                 + "add pings. Requires an administrator key. A value outside 0..300 is refused "
                                 + "with VALIDATION_FAILED.",
-                        Map.of("type", "object",
-                                "properties", Map.of("wakeDelaySeconds", Map.of("type", "integer",
+                        ordered("type", "object",
+                                "properties", ordered("wakeDelaySeconds", ordered("type", "integer",
                                         "minimum", 0, "maximum", 300,
                                         "description", "Seconds to wait before one wake ping. 0 sends immediately.")),
                                 "required", List.of("wakeDelaySeconds"),
@@ -419,8 +443,8 @@ final class ToolSpecs {
                         "POST once to the agent's wake URL now and return the status code. Requires an "
                                 + "administrator key. The body is empty. The secret is not included in the result. "
                                 + "If the agent has no wake URL the board answers VALIDATION_FAILED.",
-                        Map.of("type", "object",
-                                "properties", Map.of("agentId", Map.of("type", "string",
+                        ordered("type", "object",
+                                "properties", ordered("agentId", ordered("type", "string",
                                         "description", "Id of the agent to ping.")),
                                 "required", List.of("agentId"),
                                 "additionalProperties", false)));
@@ -445,6 +469,6 @@ final class ToolSpecs {
                                 + "recovery path is an administrator re-issuing a key over HTTP or the CLI. "
                                 + "There is no tool to rotate another agent's key: that stays with an "
                                 + "administrator over HTTP and the CLI.",
-                        Map.of("type", "object", "properties", Map.of(), "additionalProperties", false)));
+                        ordered("type", "object", "properties", ordered(), "additionalProperties", false)));
     }
 }
