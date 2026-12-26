@@ -99,10 +99,28 @@ class AdminInitCommandTest {
         assertEquals(0, command(TestConsoles.nonInteractive()).run(dir.toString(), null, LONG_KEY, false));
 
         final var graph = graph(dir);
-        assertTrue(graph.bootstrap().adminExists());
+        assertTrue(graph.bootstrap().adminExists().response());
         final var listed = graph.agents().list();
         assertTrue(listed.wasNoError());
         assertEquals(1, listed.response().size());
+    }
+
+    @Test
+    void refusesOverAnUnreadableStoreAndNamesTheFile(@TempDir final Path dir) throws Exception {
+        final var agentDir = dir.resolve("AgentDto");
+        Files.createDirectories(agentDir);
+        final var corrupt = agentDir.resolve("broken.json");
+        Files.writeString(corrupt, "", StandardCharsets.UTF_8);
+
+        final var exit = command(TestConsoles.nonInteractive()).run(dir.toString(), null, LONG_KEY, false);
+
+        assertEquals(1, exit);
+        final var printed = err();
+        assertTrue(printed.contains("unable to read the agent store"), printed);
+        assertTrue(printed.contains(corrupt.toString()), printed);
+        assertFalse(printed.contains("already exists"), printed);
+        assertFalse(Files.exists(dir.resolve("AgentCredentialDto")),
+                "a store that cannot be read must not be written to");
     }
 
     @Test

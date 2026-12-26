@@ -1,5 +1,6 @@
 package org.dempsay.agenthub.core.service;
 
+import java.util.Objects;
 import java.util.UUID;
 
 import org.dempsay.agenthub.api.model.AgentCredentialDto;
@@ -47,12 +48,16 @@ public final class BootstrapCredentialService implements BootstrapCredentialPort
     }
 
     @Override
-    public boolean adminExists() {
+    public ExceptionalResponse<Boolean> adminExists() {
         final var listed = agents.list();
         if (listed.wasError()) {
-            return false;
+            return ExceptionalResponse.failure();
         }
-        return listed.response().stream()
-                .anyMatch(agent -> ADMIN_NAME.equalsIgnoreCase(agent.resource().name()));
+        final var listedAgents = listed.response();
+        if (listedAgents.stream().anyMatch(agent -> Objects.isNull(agent.resource()))) {
+            return ExceptionalResponse.failure();
+        }
+        return ExceptionalResponse.success(listedAgents.stream()
+                .anyMatch(agent -> ADMIN_NAME.equalsIgnoreCase(agent.resource().name())));
     }
 }
