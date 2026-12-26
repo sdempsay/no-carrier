@@ -10,6 +10,7 @@ import java.util.Optional;
 import org.dempsay.agenthub.core.HubDefaults;
 import org.dempsay.agenthub.core.service.BootstrapCredentialService;
 import org.dempsay.agenthub.core.service.NoOpNotificationPort;
+import org.dempsay.agenthub.store.DtoStoreDiagnostics;
 import org.dempsay.agenthub.store.HubServiceFactory;
 
 /**
@@ -65,7 +66,16 @@ public final class AdminInitCommand {
         final var graph = HubServiceFactory.create(true, dataDir, HubDefaults.DEFAULT_PBKDF2_ITERATIONS,
                 new NoOpNotificationPort());
 
-        if (graph.bootstrap().adminExists()) {
+        final var exists = graph.bootstrap().adminExists();
+        if (exists.wasError()) {
+            err.println("agent-hub: unable to read the agent store in " + dataDir);
+            for (final var problem : DtoStoreDiagnostics.scan(dataDir)) {
+                err.println("agent-hub: unreadable DTO file " + problem.path() + ": " + problem.reason());
+            }
+            err.println("agent-hub: nothing was changed; repair or remove the unreadable files and retry");
+            return 1;
+        }
+        if (exists.response()) {
             err.println("agent-hub: an administrator already exists in " + dataDir);
             err.println("agent-hub: nothing was changed; existing keys are not recoverable");
             return 1;
