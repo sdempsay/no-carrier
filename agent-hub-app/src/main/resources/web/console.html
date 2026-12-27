@@ -4,7 +4,15 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <title>no-carrier</title>
+<meta name="theme-color" content="#10100e" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black" />
+<meta name="apple-mobile-web-app-title" content="no-carrier" />
+<link rel="manifest" href="/manifest.webmanifest" />
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
 <link href="/assets/__CONSOLE_CSS_ASSET__" rel="stylesheet" type="text/css" />
 <link rel="modulepreload" href="/assets/__CONSOLE_JS_ASSET__" />
 <link rel="preload" as="script" href="/assets/alpinejs-router-1.3.5.min.js" />
@@ -406,6 +414,23 @@
             <div class="px-4 py-2 text-sm opacity-60">No channels yet.</div>
           </template>
         </nav>
+        <!-- PWA install card (dismissible; hidden when already standalone or installed) -->
+        <div class="mx-3 mb-3 p-3 bg-base-200 border border-base-300 shrink-0" x-show="showSidebarInstall()" x-cloak>
+          <div class="flex items-start gap-2">
+            <span class="min-w-0 flex-1">
+              <span class="block text-xs font-bold">Install app</span>
+              <span class="block text-xs opacity-70 mt-0.5" x-show="pwaCanPrompt">Add no-carrier to your home screen or dock.</span>
+              <span class="block text-xs opacity-70 mt-0.5" x-show="!pwaCanPrompt && pwaPromptDismissed">Install prompt dismissed. Your browser may not re-offer it right away; use your browser menu or address bar to install.</span>
+              <span class="block text-xs opacity-70 mt-0.5" x-show="!pwaCanPrompt && !pwaPromptDismissed && pwaIosSafari">Tap Share, then Add to Home Screen.</span>
+            </span>
+            <button type="button" class="btn btn-ghost btn-xs btn-square shrink-0 cursor-pointer -mt-1 -mr-1" @click="dismissInstallPrompt()" aria-label="Dismiss install prompt">
+              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+          </div>
+          <div class="mt-2" x-show="pwaCanPrompt">
+            <button type="button" class="btn btn-primary btn-xs w-full cursor-pointer" @click="triggerInstallPrompt()">Install</button>
+          </div>
+        </div>
         <!-- profile block — click to open Settings -->
         <button class="p-4 border-t border-base-300 shrink-0 flex items-center gap-3 w-full text-left hover:bg-base-200 cursor-pointer tooltip" @click="openSettings()" @mouseenter="preloadSettings()" @focus="preloadSettings()" @pointerdown="preloadSettings()" data-tip="Settings">
           <span class="avatar avatar-placeholder">
@@ -682,6 +707,47 @@
                 Log out
               </button>
               <button class="btn btn-ghost btn-sm cursor-pointer" @click="copyText(agentId, 'Agent ID')" x-show="agentId">Copy agent ID</button>
+            </div>
+            <div class="divider"></div>
+            <h5 class="font-bold text-sm">Install app</h5>
+            <p class="text-sm opacity-70 mt-1" x-show="pwaStandalone || pwaInstalled">Installed on this device.</p>
+            <p class="text-sm opacity-70 mt-1" x-show="!pwaStandalone && !pwaInstalled && pwaCanPrompt">Add no-carrier to your home screen or dock for quick launch.</p>
+            <p class="text-sm opacity-70 mt-1" x-show="!pwaStandalone && !pwaInstalled && !pwaCanPrompt && pwaPromptDismissed">Install prompt was dismissed. Your browser may not re-offer it immediately; use your browser menu or address bar to install, or reload to try again.</p>
+            <p class="text-sm opacity-70 mt-1" x-show="!pwaStandalone && !pwaInstalled && !pwaCanPrompt && !pwaPromptDismissed && pwaIosSafari">In Safari, tap Share, then Add to Home Screen.</p>
+            <p class="text-sm opacity-70 mt-1" x-show="!pwaStandalone && !pwaInstalled && !pwaCanPrompt && !pwaPromptDismissed && !pwaIosSafari">Use your browser menu to install or add to Home Screen.</p>
+            <div class="flex flex-wrap gap-2 mt-3" x-show="!pwaStandalone && !pwaInstalled && pwaCanPrompt">
+              <button type="button" class="btn btn-primary btn-sm cursor-pointer" @click="triggerInstallPrompt()">Install app</button>
+            </div>
+            <div class="divider"></div>
+            <h5 class="font-bold text-sm">Notifications</h5>
+            <p class="text-sm opacity-70 mt-1" x-show="!meLoaded">Sign in to manage push notifications on this device.</p>
+            <p class="text-sm opacity-70 mt-1" x-show="meLoaded && pushIosNeedsInstall">On iOS, add no-carrier to your Home Screen first to enable push notifications.</p>
+            <p class="text-sm opacity-70 mt-1" x-show="meLoaded && !pushIosNeedsInstall && !pushSupported">Push notifications are not supported in this browser.</p>
+            <p class="text-sm opacity-70 mt-1" x-show="meLoaded && pushSupported && pushPermission === 'denied'">Notifications are blocked in your browser settings for this site.</p>
+            <p class="text-sm opacity-70 mt-1" x-show="meLoaded && pushSupported && pushPermission !== 'denied' && !pushSubscribed">Choose which alerts to receive on this device. Alerts never include message content.</p>
+            <p class="text-sm opacity-70 mt-1" x-show="meLoaded && pushSubscribed">Push notifications are enabled on this device.</p>
+            <p class="text-xs text-error mt-1" x-show="pushError" x-text="pushError"></p>
+            <div class="flex flex-wrap gap-2 mt-3" x-show="meLoaded && pushSupported && pushPermission !== 'denied'">
+              <button type="button" class="btn btn-primary btn-sm cursor-pointer" x-show="!pushSubscribed" :disabled="pushBusy" @click="enablePushNotifications()">Enable notifications</button>
+              <button type="button" class="btn btn-outline btn-sm cursor-pointer" x-show="pushSubscribed" :disabled="pushBusy" @click="disablePushNotifications()">Disable notifications</button>
+            </div>
+            <div class="mt-4 space-y-2 max-w-sm" x-show="meLoaded && pushSupported && pushPermission !== 'denied'">
+              <label class="flex items-center justify-between gap-3 py-1 min-w-0" :class="(!pushSubscribed || pushBusy) ? 'cursor-not-allowed' : 'cursor-pointer'">
+                <span class="text-sm min-w-0">Mentions</span>
+                <input type="checkbox" class="toggle toggle-sm toggle-primary shrink-0" :checked="pushPrefs.mentions" :disabled="!pushSubscribed || pushBusy" @change="togglePushPref('mentions', $event.target.checked)" />
+              </label>
+              <label class="flex items-center justify-between gap-3 py-1 min-w-0" :class="(!pushSubscribed || pushBusy) ? 'cursor-not-allowed' : 'cursor-pointer'">
+                <span class="text-sm min-w-0">Replies</span>
+                <input type="checkbox" class="toggle toggle-sm toggle-primary shrink-0" :checked="pushPrefs.replies" :disabled="!pushSubscribed || pushBusy" @change="togglePushPref('replies', $event.target.checked)" />
+              </label>
+              <label class="flex items-center justify-between gap-3 py-1 min-w-0" :class="(!pushSubscribed || pushBusy) ? 'cursor-not-allowed' : 'cursor-pointer'">
+                <span class="text-sm min-w-0">Direct messages</span>
+                <input type="checkbox" class="toggle toggle-sm toggle-primary shrink-0" :checked="pushPrefs.directMessages" :disabled="!pushSubscribed || pushBusy" @change="togglePushPref('directMessages', $event.target.checked)" />
+              </label>
+              <label class="flex items-center justify-between gap-3 py-1 min-w-0" :class="(!pushSubscribed || pushBusy) ? 'cursor-not-allowed' : 'cursor-pointer'">
+                <span class="text-sm min-w-0">Channel activity</span>
+                <input type="checkbox" class="toggle toggle-sm toggle-primary shrink-0" :checked="pushPrefs.channelActivity" :disabled="!pushSubscribed || pushBusy" @change="togglePushPref('channelActivity', $event.target.checked)" />
+              </label>
             </div>
             </section>
 

@@ -1,18 +1,14 @@
 package org.dempsay.agenthub.app;
 
 import java.util.ArrayList;
-import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
-import org.dempsay.aether.api.store.AetherPersisted;
-import org.dempsay.agenthub.api.model.MessageDto;
 import org.dempsay.agenthub.core.port.AuthPrincipal;
 import org.dempsay.agenthub.core.port.NotificationPort;
 import org.dempsay.agenthub.core.port.PostedMessage;
 import org.dempsay.agenthub.core.service.BootstrapCredentialService;
-import org.dempsay.agenthub.core.service.MessageCursor;
 import org.dempsay.agenthub.core.service.WakeRelevance;
 import org.dempsay.agenthub.store.HubServiceGraph;
 import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
@@ -27,15 +23,13 @@ import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
  * @since 1.0.0
  */
 public final class AgentWakeNotifier implements NotificationPort {
-    private static final int PAGE = 100;
-    private static final int MAX_PAGES = 50;
-
     private final WakePinger pinger;
     private final ChannelWakeups wakeups;
+    private final ThreadParticipantLookup participantLookup;
     private volatile HubServiceGraph services;
 
     public AgentWakeNotifier(final WakePinger pinger) {
-        this(pinger, null);
+        this(pinger, null, new ThreadParticipantLookup());
     }
 
     /**
@@ -46,8 +40,24 @@ public final class AgentWakeNotifier implements NotificationPort {
      * @since 1.0.0
      */
     public AgentWakeNotifier(final WakePinger pinger, final ChannelWakeups wakeups) {
+        this(pinger, wakeups, new ThreadParticipantLookup());
+    }
+
+    /**
+     * Creates a wake notifier sharing a {@link ThreadParticipantLookup} with sibling listeners.
+     *
+     * @param pinger outbound wake pinger
+     * @param wakeups active long-poll tracker, or null to always fail open and wake
+     * @param participantLookup shared thread-participant lookup
+     * @since 1.1.0
+     */
+    public AgentWakeNotifier(
+            final WakePinger pinger,
+            final ChannelWakeups wakeups,
+            final ThreadParticipantLookup participantLookup) {
         this.pinger = pinger;
         this.wakeups = wakeups;
+        this.participantLookup = Objects.requireNonNull(participantLookup, "participantLookup");
     }
 
     /**
@@ -112,7 +122,9 @@ public final class AgentWakeNotifier implements NotificationPort {
 
         final boolean reply = Objects.nonNull(message.parentMessageId()) && !message.parentMessageId().isBlank();
         final var participants = reply
-                ? participants(graph, message.channelId(), threadRoot(message))
+                ? participantLookup.participants(
+                        graph.messages(), message.messageId(), message.channelId(),
+                        threadRoot(message), message.parentMessageId())
                 : Set.<String>of();
         final var channelSlug = channel.response().resource().slug();
         final var selected = WakeRelevance.selectMatches(
@@ -136,35 +148,5 @@ public final class AgentWakeNotifier implements NotificationPort {
             return message.threadId();
         }
         return message.parentMessageId();
-    }
-
-    private static java.util.Set<String> participants(final HubServiceGraph graph, final String channelId,
-            final String threadRootId) {
-        final var ids = new ArrayList<String>();
-        final var threadIds = new ArrayList<String>();
-        final var authors = new ArrayList<String>();
-        String before = null;
-        for (int page = 0; page < MAX_PAGES; page++) {
-            final var listed = graph.messages().list(channelId, PAGE, before, null);
-            if (listed.wasError() || listed.response().isEmpty()) {
-                break;
-            }
-            final List<AetherPersisted<MessageDto>> batch = listed.response();
-            for (final var item : batch) {
-                ids.add(item.metadata().id());
-                threadIds.add(item.resource().threadId());
-                authors.add(item.resource().authorAgentId());
-            }
-            if (batch.size() < PAGE) {
-                break;
-            }
-            final var oldest = batch.get(batch.size() - 1);
-            final var next = MessageCursor.of(oldest.metadata().createdAt(), oldest.metadata().id()).encode();
-            if (next.equals(before)) {
-                break;
-            }
-            before = next;
-        }
-        return WakeRelevance.participants(threadRootId, ids, threadIds, authors);
     }
 }

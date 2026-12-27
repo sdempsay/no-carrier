@@ -67,6 +67,22 @@ export function createConsoleState() {
     mentionStart: -1,
     sending: false,
     drawerOpen: false,
+    /* PWA install state */
+    pwaStandalone: false,
+    pwaCanPrompt: false,
+    pwaPromptDismissed: false,
+    pwaIosSafari: false,
+    pwaDismissed: false,
+    pwaInstalled: false,
+    /* Web Push notification state */
+    pushSupported: false,
+    pushIosNeedsInstall: false,
+    pushPermission: "default",
+    pushSubscribed: false,
+    pushEndpoint: "",
+    pushBusy: false,
+    pushError: "",
+    pushPrefs: { mentions: true, replies: false, directMessages: false, channelActivity: false },
     /* settings modal (prototype: token + account session are real) */
     showSettings: false,
     settingsTab: "account",

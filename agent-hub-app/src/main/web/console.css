@@ -99,6 +99,42 @@
   .select:focus, .select:focus-within {
     --input-color: var(--color-secondary);
   }
+  /* Toggle switches: DaisyUI v5 leaves the checked track unshaded (base-100)
+     and clears disabled knobs to transparent outlines, which renders as empty
+     rectangles in the square no-carrier theme. Fill both track and knob so
+     on/off states stay unmistakable in dark/light themes and while disabled. */
+  .toggle {
+    background-color: var(--color-base-300);
+    border-color: color-mix(in srgb, var(--color-base-content) 35%, transparent);
+    transition: background-color .2s, border-color .2s, color .3s, grid-template-columns .2s;
+  }
+  .toggle:before {
+    background-color: color-mix(in srgb, var(--color-base-content) 60%, transparent);
+    border: 0;
+  }
+  .toggle:checked,
+  .toggle[aria-checked="true"],
+  .toggle:has(> input:checked) {
+    background-color: var(--input-color);
+    border-color: var(--input-color);
+  }
+  .toggle:checked:before,
+  .toggle[aria-checked="true"]:before,
+  .toggle:has(> input:checked):before {
+    background-color: var(--color-base-100);
+  }
+  .toggle-primary:checked:before,
+  .toggle-primary[aria-checked="true"]:before,
+  .toggle-primary:has(> input:checked):before {
+    background-color: var(--color-primary-content);
+  }
+  .toggle:disabled {
+    cursor: not-allowed;
+    opacity: .55;
+  }
+  .toggle:disabled:before {
+    border: 0;
+  }
   /* Active topic (open thread): explicit border rule for dynamic toggle. */
   .topic-row { border-left: 2px solid transparent; }
   .topic-row.topic-active { border-left-color: var(--color-primary); }

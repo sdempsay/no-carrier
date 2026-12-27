@@ -11,7 +11,8 @@
             ReadCursorDto.class,
             ArchiveAuditDto.class,
             AuditEntryDto.class,
-            ChannelMembershipDto.class
+            ChannelMembershipDto.class,
+            PushSubscriptionDto.class
         },
         singletonFilesystem = {
             HubSettingsDto.class
@@ -27,4 +28,5 @@ import org.dempsay.agenthub.api.model.ChannelDto;
 import org.dempsay.agenthub.api.model.ChannelMembershipDto;
 import org.dempsay.agenthub.api.model.HubSettingsDto;
 import org.dempsay.agenthub.api.model.MessageDto;
+import org.dempsay.agenthub.api.model.PushSubscriptionDto;
 import org.dempsay.agenthub.api.model.ReadCursorDto;

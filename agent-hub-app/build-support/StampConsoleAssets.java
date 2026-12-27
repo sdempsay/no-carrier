@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
@@ -23,7 +24,9 @@ import java.util.regex.Pattern;
  * ({@code chunk-[A-Z2-7]{8}.js}), hashes the compiled {@code console.css}
  * intermediate (SHA-256, first 16 lowercase hex chars) to
  * {@code console-<hash>.css}, deletes stale or unhashed console assets left by
- * incremental builds, and stamps both hashed names into {@code console.html}.
+ * incremental builds, stamps both hashed names into {@code console.html}, and
+ * stamps a deterministic cache version derived from the current shell and
+ * hashed console assets into {@code sw.js}.
  */
 final class StampConsoleAssets {
 
@@ -34,6 +37,9 @@ final class StampConsoleAssets {
             "\"(?:[^\"]+[/\\\\])?((?:console|chunk)-[A-Z2-7]{8}\\.js)\"\\s*:\\s*\\{");
     private static final String JS_TOKEN = "__CONSOLE_JS_ASSET__";
     private static final String CSS_TOKEN = "__CONSOLE_CSS_ASSET__";
+    private static final String SW_CACHE_TOKEN = "__SW_CACHE_VERSION__";
+    private static final Pattern SW_CACHE_VERSION_LINE = Pattern.compile(
+            "const CACHE_VERSION = \"(?:__SW_CACHE_VERSION__|[0-9a-f]{16})\";");
 
     private record JsOutputs(String entryName, Set<String> chunkNames) {
     }
@@ -53,8 +59,9 @@ final class StampConsoleAssets {
         final var cssName = resolveCssName(webDir, intermediateCss);
         deleteStaleConsoleAssets(webDir, js.entryName(), cssName, js.chunkNames());
         Files.deleteIfExists(intermediateCss);
-        stampHtml(webDir, js.entryName(), cssName);
-        System.out.println("stamped console assets: " + js.entryName() + " " + cssName);
+        final var stampedHtml = stampHtml(webDir, js.entryName(), cssName);
+        final var swVersion = stampServiceWorker(webDir, js.entryName(), cssName, js.chunkNames(), stampedHtml);
+        System.out.println("stamped console assets: " + js.entryName() + " " + cssName + " sw=" + swVersion);
     }
 
     private static JsOutputs readJsOutputs(final Path metafile, final Path webDir) throws IOException {
@@ -136,7 +143,7 @@ final class StampConsoleAssets {
         }
     }
 
-    private static void stampHtml(final Path webDir, final String jsName, final String cssName) throws IOException {
+    private static String stampHtml(final Path webDir, final String jsName, final String cssName) throws IOException {
         final var htmlPath = webDir.resolve("console.html");
         final var html = Files.readString(htmlPath, StandardCharsets.UTF_8);
         var stamped = stampAsset(html, JS_TOKEN, JS_NAME, jsName);
@@ -149,6 +156,64 @@ final class StampConsoleAssets {
             throw new IllegalStateException("console.html still contains an unstamped asset placeholder");
         }
         Files.writeString(htmlPath, stamped, StandardCharsets.UTF_8);
+        return stamped;
+    }
+
+    private static String stampServiceWorker(final Path webDir, final String jsName, final String cssName,
+            final Set<String> chunkNames, final String stampedHtml) throws IOException {
+        final var swPath = webDir.resolve("sw.js");
+        if (!Files.isRegularFile(swPath)) {
+            throw new IllegalStateException("sw.js is missing from the web output directory: " + swPath);
+        }
+        final var sw = Files.readString(swPath, StandardCharsets.UTF_8);
+        final var matcher = SW_CACHE_VERSION_LINE.matcher(sw);
+        if (!matcher.find()) {
+            throw new IllegalStateException(
+                    "sw.js references neither " + SW_CACHE_TOKEN + " nor a stamped cache version");
+        }
+        final var normalizedSw = matcher.replaceAll(
+                Matcher.quoteReplacement("const CACHE_VERSION = \"" + SW_CACHE_TOKEN + "\";"));
+        final var cacheVersion = computeServiceWorkerCacheVersion(
+                webDir, jsName, cssName, chunkNames, stampedHtml, normalizedSw);
+        final var stampedSw = normalizedSw.replace(SW_CACHE_TOKEN, cacheVersion);
+        if (!stampedSw.contains("const CACHE_VERSION = \"" + cacheVersion + "\";")
+                || stampedSw.contains(SW_CACHE_TOKEN)) {
+            throw new IllegalStateException("sw.js still contains an unstamped cache version placeholder");
+        }
+        Files.writeString(swPath, stampedSw, StandardCharsets.UTF_8);
+        return cacheVersion;
+    }
+
+    private static String computeServiceWorkerCacheVersion(final Path webDir, final String jsName,
+            final String cssName, final Set<String> chunkNames, final String stampedHtml,
+            final String normalizedSw) throws IOException {
+        final MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (final NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required to version the service worker cache", e);
+        }
+        updateDigest(digest, "js:" + jsName + "\n");
+        updateDigest(digest, "css:" + cssName + "\n");
+        final var sortedChunks = new ArrayList<>(chunkNames);
+        Collections.sort(sortedChunks);
+        for (final var chunk : sortedChunks) {
+            updateDigest(digest, "chunk:" + chunk + "\n");
+        }
+        updateDigest(digest, "html:");
+        updateDigest(digest, stampedHtml);
+        updateDigest(digest, "\nsw:");
+        updateDigest(digest, normalizedSw);
+        final var manifestPath = webDir.resolve("manifest.webmanifest");
+        if (Files.isRegularFile(manifestPath)) {
+            updateDigest(digest, "\nmanifest:");
+            digest.update(Files.readAllBytes(manifestPath));
+        }
+        return HexFormat.of().formatHex(digest.digest()).substring(0, 16);
+    }
+
+    private static void updateDigest(final MessageDigest digest, final String text) {
+        digest.update(text.getBytes(StandardCharsets.UTF_8));
     }
 
     private static String stampAsset(final String html, final String token, final Pattern hashedName,

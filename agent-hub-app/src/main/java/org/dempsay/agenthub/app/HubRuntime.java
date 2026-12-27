@@ -1,6 +1,7 @@
 package org.dempsay.agenthub.app;
 
 import java.io.IOException;
+import java.time.Clock;
 import java.util.List;
 import java.util.UUID;
 import java.util.logging.Logger;
@@ -8,6 +9,10 @@ import java.util.logging.Logger;
 import org.dempsay.agenthub.app.config.AppConfig;
 import org.dempsay.agenthub.app.http.ApiRoutes;
 import org.dempsay.agenthub.app.http.HttpAdapter;
+import org.dempsay.agenthub.app.push.VapidKeys;
+import org.dempsay.agenthub.app.push.WebPushNotifier;
+import org.dempsay.agenthub.app.push.WebPushSender;
+import org.dempsay.agenthub.app.push.WebPushTransport;
 import org.dempsay.agenthub.core.service.BootstrapCredentialService;
 import org.dempsay.agenthub.store.DtoStoreDiagnostics;
 import org.dempsay.agenthub.store.HubServiceFactory;
@@ -27,16 +32,19 @@ public final class HubRuntime implements AutoCloseable {
     private final HttpAdapter http;
     private final String bootstrapAdminKey;
     private final WakePinger wakePinger;
+    private final WebPushSender pushSender;
     private final HubServiceGraph graph;
     private final SseEventHub sseHub;
 
     private HubRuntime(final AppConfig config, final HttpAdapter http, final String bootstrapAdminKey,
-            final WakePinger wakePinger, final HubServiceGraph graph, final SseEventHub sseHub) {
+            final WakePinger wakePinger, final WebPushSender pushSender, final HubServiceGraph graph,
+            final SseEventHub sseHub) {
         this.graph = graph;
         this.config = config;
         this.http = http;
         this.bootstrapAdminKey = bootstrapAdminKey;
         this.wakePinger = wakePinger;
+        this.pushSender = pushSender;
         this.sseHub = sseHub;
     }
 
@@ -48,6 +56,18 @@ public final class HubRuntime implements AutoCloseable {
      * @throws IOException if the socket cannot be bound
      */
     public static HubRuntime start(final AppConfig config) throws IOException {
+        return start(config, null);
+    }
+
+    /**
+     * Starts the hub with an optional custom {@link WebPushTransport} (for tests).
+     *
+     * @param config runtime configuration
+     * @param pushTransport outbound push transport, or null for the default JDK HttpClient transport
+     * @return a started runtime
+     * @throws IOException if the socket cannot be bound
+     */
+    static HubRuntime start(final AppConfig config, final WebPushTransport pushTransport) throws IOException {
         final HttpAdapter http = new HttpAdapter(config.port(), config.bindAddress());
         if (config.apiProxyBaseUrl() != null) {
             http.setApiProxyBaseUrl(config.apiProxyBaseUrl(), config.apiProxyTimeoutSeconds(),
@@ -55,12 +75,20 @@ public final class HubRuntime implements AutoCloseable {
         }
         final var wakeups = new ChannelWakeups();
         final var pinger = new WakePinger();
-        final var notifier = new AgentWakeNotifier(pinger, wakeups);
+        final var participantLookup = new ThreadParticipantLookup();
+        final var notifier = new AgentWakeNotifier(pinger, wakeups, participantLookup);
+        final var vapidKeys = new VapidKeys(config.persistent() ? config.dataDir() : null, null);
+        final var pushSender = pushTransport == null
+                ? new WebPushSender(vapidKeys)
+                : new WebPushSender(vapidKeys, pushTransport, Clock.systemUTC());
+        final var pushNotifier = new WebPushNotifier(pushSender, participantLookup);
         final var sseHub = new SseEventHub();
         final var graph = HubServiceFactory.create(config.persistent(), config.dataDir(),
                 config.pbkdf2Iterations(),
-                new CompositeNotificationPort(notifier, new WakeupNotificationPort(wakeups), sseHub));
+                new CompositeNotificationPort(notifier, pushNotifier, new WakeupNotificationPort(wakeups), sseHub));
         notifier.attach(graph);
+        pushNotifier.attach(graph);
+        pushSender.attach(graph.pushSubscriptions());
         pinger.attach(graph.wakeSettings(), graph.channelAccess());
         final var migration = graph.wakeSettings().migrateChannelKeys();
         if (migration.wasError()) {
@@ -80,6 +108,7 @@ public final class HubRuntime implements AutoCloseable {
 
         final var adminExists = graph.bootstrap().adminExists();
         if (adminExists.wasError()) {
+            pushSender.close();
             pinger.close();
             http.close();
             throw new IllegalStateException(storeFailure(config, "Unable to read the agent store"));
@@ -95,6 +124,7 @@ public final class HubRuntime implements AutoCloseable {
                 adminKey = UUID.randomUUID().toString().replace("-", "");
             }
             if (graph.bootstrap().initializeAdmin(BootstrapCredentialService.ADMIN_NAME, adminKey).wasError()) {
+                pushSender.close();
                 pinger.close();
                 http.close();
                 throw new IllegalStateException(
@@ -108,9 +138,10 @@ public final class HubRuntime implements AutoCloseable {
         final var routes = new ApiRoutes(http, graph, config.maxMessageSize(), wakeups, pinger, config.mcpJar(),
                 config.apiProxyBaseUrl());
         routes.setSseHub(sseHub);
+        routes.setVapidKeys(vapidKeys);
         routes.register();
         http.start();
-        return new HubRuntime(config, http, adminKey, pinger, graph, sseHub);
+        return new HubRuntime(config, http, adminKey, pinger, pushSender, graph, sseHub);
     }
 
     HubServiceGraph graph() {
@@ -190,6 +221,7 @@ public final class HubRuntime implements AutoCloseable {
     @Override
     public void close() {
         http.close();
+        pushSender.close();
         wakePinger.close();
     }
 }

@@ -14,6 +14,7 @@ import org.dempsay.agenthub.api.model.ChannelDtoStore;
 import org.dempsay.agenthub.api.model.ChannelMembershipDtoStore;
 import org.dempsay.agenthub.api.model.HubSettingsDtoStore;
 import org.dempsay.agenthub.api.model.MessageDtoStore;
+import org.dempsay.agenthub.api.model.PushSubscriptionDtoStore;
 import org.dempsay.agenthub.api.model.ReadCursorDtoStore;
 import org.dempsay.agenthub.core.port.CredentialHashPort;
 import org.dempsay.agenthub.core.service.AgentLifecycleService;
@@ -30,6 +31,7 @@ import org.dempsay.agenthub.core.service.ChannelMembershipService;
 import org.dempsay.agenthub.core.service.ChannelService;
 import org.dempsay.agenthub.core.service.CredentialServiceImpl;
 import org.dempsay.agenthub.core.service.MessageService;
+import org.dempsay.agenthub.core.service.PushSubscriptionService;
 import org.dempsay.agenthub.core.service.ReadCursorService;
 import org.dempsay.agenthub.core.service.WakeSettingsService;
 import org.dempsay.agenthub.core.port.NotificationPort;
@@ -41,6 +43,7 @@ import org.dempsay.agenthub.store.fs.FsChannelDtoStore;
 import org.dempsay.agenthub.store.fs.FsChannelMembershipDtoStore;
 import org.dempsay.agenthub.store.fs.FsHubSettingsDtoStore;
 import org.dempsay.agenthub.store.fs.FsMessageDtoStore;
+import org.dempsay.agenthub.store.fs.FsPushSubscriptionDtoStore;
 import org.dempsay.agenthub.store.fs.FsReadCursorDtoStore;
 import org.dempsay.agenthub.store.hash.Pbkdf2CredentialHasher;
 import org.dempsay.agenthub.store.memory.MemoryAgentCredentialDtoStore;
@@ -51,6 +54,7 @@ import org.dempsay.agenthub.store.memory.MemoryChannelDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryChannelMembershipDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryHubSettingsDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryMessageDtoStore;
+import org.dempsay.agenthub.store.memory.MemoryPushSubscriptionDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryReadCursorDtoStore;
 import org.dempsay.agenthub.store.index.FilesystemMessageVisibilityIndex;
 
@@ -104,6 +108,9 @@ public final class HubServiceFactory {
         final AuditEntryDtoStore auditEntryStore = persistent
                 ? new FsAuditEntryDtoStore(dataDir)
                 : new MemoryAuditEntryDtoStore();
+        final PushSubscriptionDtoStore pushSubscriptionStore = persistent
+                ? new FsPushSubscriptionDtoStore(dataDir)
+                : new MemoryPushSubscriptionDtoStore();
         final var index = persistent
                 ? new FilesystemMessageVisibilityIndex(dataDir)
                 : new MemoryMessageVisibilityIndex();
@@ -137,7 +144,8 @@ public final class HubServiceFactory {
                 new AuditService(auditEntryStore),
                 new ChannelAccessService(channels, agents, authorization),
                 new AgentLifecycleService(agents, credentials),
-                memberships);
+                memberships,
+                new PushSubscriptionService(pushSubscriptionStore));
     }
 
     private static void createDirectories(final Path dataDir) {

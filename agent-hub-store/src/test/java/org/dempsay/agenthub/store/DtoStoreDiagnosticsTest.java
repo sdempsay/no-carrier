@@ -26,7 +26,7 @@ import org.junit.jupiter.api.io.TempDir;
 class DtoStoreDiagnosticsTest {
     private static final List<String> RESOURCE_DIRS = List.of(
             "AgentDto", "AgentCredentialDto", "ChannelDto", "MessageDto", "ReadCursorDto",
-            "ArchiveAuditDto", "AuditEntryDto", "ChannelMembershipDto");
+            "ArchiveAuditDto", "AuditEntryDto", "ChannelMembershipDto", "PushSubscriptionDto");
 
     @Test
     void aHealthyStoreReportsNothing(@TempDir final Path root) {

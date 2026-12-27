@@ -164,6 +164,8 @@ export const displayMethods = {
     applyAppearance() {
       const light = this.appearance.mode === "light";
       document.documentElement.dataset.theme = light ? "no-carrier-light" : "no-carrier";
+      const themeMeta = document.querySelector('meta[name="theme-color"]');
+      if (themeMeta) themeMeta.setAttribute("content", light ? "#faf7ef" : "#10100e");
       const accent = this.accentList().find((a) => a.id === this.appearance.accent) || this.accentList()[0];
       const isCustom = this.appearance.accent === "custom";
       const root = document.documentElement.style;

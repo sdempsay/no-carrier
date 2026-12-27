@@ -29,6 +29,7 @@ import org.dempsay.agenthub.api.model.ChannelDto;
 import org.dempsay.agenthub.api.model.ChannelMembershipDto;
 import org.dempsay.agenthub.api.model.HubSettingsDto;
 import org.dempsay.agenthub.api.model.MessageDto;
+import org.dempsay.agenthub.api.model.PushSubscriptionDto;
 import org.dempsay.agenthub.api.model.ReadCursorDto;
 import org.dempsay.utils.exceptional.api.ExceptionalResource;
 import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
@@ -217,7 +218,8 @@ public final class DtoStoreDiagnostics {
                 ReadCursorDto.class,
                 ArchiveAuditDto.class,
                 AuditEntryDto.class,
-                ChannelMembershipDto.class));
+                ChannelMembershipDto.class,
+                PushSubscriptionDto.class));
     }
 
     private static Map<String, Class<?>> singletonTypes() {

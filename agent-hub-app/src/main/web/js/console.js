@@ -30,6 +30,7 @@ import { unreadMethods } from "./components/unread.js";
 import { composerMethods } from "./components/composer.js";
 import { markdownMethods } from "./components/markdown.js";
 import { displayMethods } from "./components/display.js";
+import { pwaMethods } from "./components/pwa.js";
 import { lazyMethods, preloadLazy, loadSettingsModule } from "./lazy.js";
 
 // Secondary surfaces are code-split chunks, fetched on first use (or earlier
@@ -56,6 +57,7 @@ function noCarrierApp() {
     ...composerMethods,
     ...markdownMethods,
     ...displayMethods,
+    ...pwaMethods,
   };
 }
 

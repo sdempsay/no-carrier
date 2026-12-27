@@ -20,6 +20,7 @@ export const lifecycleMethods = {
       } catch (e) { /* fall back to defaults */ }
       this.applyAppearance();
       this.loadConsoleState();
+      this.initPwa();
       this.key = localStorage.getItem("no-carrier.key") || "";
       // alpinejs-router drives the channel from the URL: whenever the
       // route path changes, re-sync the channel from $router.params.
@@ -103,6 +104,10 @@ export const lifecycleMethods = {
       this.channels = [];
       this.agents = [];
       this.agentInventory = {};
+      this.pushSubscribed = false;
+      this.pushEndpoint = "";
+      this.pushError = "";
+      this.pushPrefs = { mentions: true, replies: false, directMessages: false, channelActivity: false };
     },
     saveKey() {
       const k = this.keyInput.trim();

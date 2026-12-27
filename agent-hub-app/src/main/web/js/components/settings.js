@@ -13,6 +13,7 @@ export const settingsMethods = {
       // Explicit user action: refresh the admin inventory (credentials are
       // not carried by agent events, so they are not kept fresh over SSE).
       if (this.meIsAdmin()) this.loadAgentInventory();
+      this.refreshPushState();
     },
     closeSettings() { this.showSettings = false; },
     filteredAgents() {

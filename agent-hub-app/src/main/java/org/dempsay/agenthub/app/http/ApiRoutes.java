@@ -29,6 +29,7 @@ import org.dempsay.agenthub.api.model.MessageDto;
 import org.dempsay.agenthub.app.ChannelWakeups;
 import org.dempsay.agenthub.app.SseEventHub;
 import org.dempsay.agenthub.app.WakePinger;
+import org.dempsay.agenthub.app.push.VapidKeys;
 import org.dempsay.agenthub.core.BoardCapabilities;
 import org.dempsay.agenthub.core.HubDefaults;
 import org.dempsay.agenthub.core.IdList;
@@ -84,6 +85,13 @@ public final class ApiRoutes {
     private static final String VERSION_TOKEN = "__AGENT_HUB_VERSION__";
     private static final String APP_VERSION = loadAppVersion();
     private static final String FAVICON_RESOURCE = "/web/favicon.svg";
+    private static final String MANIFEST_RESOURCE = "/web/manifest.webmanifest";
+    private static final String SERVICE_WORKER_RESOURCE = "/web/sw.js";
+    private static final Map<String, String> PWA_PNG_ICONS = Map.of(
+            "/icon-192.png", "/web/icon-192.png",
+            "/icon-512.png", "/web/icon-512.png",
+            "/icon-maskable-512.png", "/web/icon-maskable-512.png",
+            "/apple-touch-icon.png", "/web/apple-touch-icon.png");
 
     private static final Map<String, StaticAsset> CONSOLE_ASSETS = Map.of(
             "alpinejs-router-1.3.5.min.js", new StaticAsset("/web/vendor/alpinejs-router-1.3.5.min.js",
@@ -110,6 +118,7 @@ public final class ApiRoutes {
     private final Path mcpJar;
     private final String apiProxyBaseUrl;
     private SseEventHub sseHub;
+    private VapidKeys vapidKeys;
 
     public ApiRoutes(final HttpAdapter http, final HubServiceGraph services, final int maxMessageSize,
             final ChannelWakeups wakeups, final WakePinger wakePinger) {
@@ -165,6 +174,16 @@ public final class ApiRoutes {
         this.sseHub = sseHub;
     }
 
+    /**
+     * Sets the VAPID key manager behind {@code /api/v1/push/*}. Set before {@link #register()}.
+     *
+     * @param vapidKeys VAPID key manager, or null to omit push routes
+     * @since 1.1.0
+     */
+    public void setVapidKeys(final VapidKeys vapidKeys) {
+        this.vapidKeys = vapidKeys;
+    }
+
     public void register() {
         http.get("/health", context -> sendJson(context, 200, Map.of("status", "UP", "ready", true)));
         http.get("/index.html", this::handleConsole);
@@ -175,6 +194,11 @@ public final class ApiRoutes {
         http.get("/assets/{file}", this::handleAsset);
         http.get("/favicon.svg", this::handleFavicon);
         http.get("/favicon.ico", this::handleFavicon);
+        http.get("/manifest.webmanifest", this::handleManifest);
+        http.get("/sw.js", this::handleServiceWorker);
+        for (final var iconPath : PWA_PNG_ICONS.keySet()) {
+            http.get(iconPath, this::handlePwaIcon);
+        }
         http.get("/agent-hub-mcp.jar", this::handleMcpJar);
 
         if (apiProxyBaseUrl != null) {
@@ -218,6 +242,9 @@ public final class ApiRoutes {
         new CredentialRotationRoutes(http, services).register();
         new MessageRemovalRoutes(http, services).register();
         new ThreadStateRoutes(http, services).register();
+        if (vapidKeys != null) {
+            new PushRoutes(http, services, vapidKeys).register();
+        }
     }
 
     /**
@@ -289,6 +316,34 @@ public final class ApiRoutes {
         serveClasspathResource(context, FAVICON_RESOURCE, "image/svg+xml", "public, max-age=86400");
     }
 
+    /** Serves the web app manifest unauthenticated for browser installability. */
+    private void handleManifest(final HttpAdapter.RequestContext context) throws IOException {
+        serveClasspathResource(context, MANIFEST_RESOURCE, "application/manifest+json; charset=utf-8",
+                "public, max-age=3600");
+    }
+
+    /** Serves PNG PWA and Apple touch icons unauthenticated from the classpath. */
+    private void handlePwaIcon(final HttpAdapter.RequestContext context) throws IOException {
+        final var path = context.exchange().getRequestURI().getPath();
+        final var resource = PWA_PNG_ICONS.get(path);
+        if (resource == null) {
+            notFound(context, "Icon not found");
+            return;
+        }
+        serveClasspathResource(context, resource, "image/png", "public, max-age=86400");
+    }
+
+    /** Serves the app-shell service worker with no-cache so upgrades take effect promptly. */
+    private void handleServiceWorker(final HttpAdapter.RequestContext context) throws IOException {
+        final var asset = loadCachedAsset(SERVICE_WORKER_RESOURCE, false);
+        if (asset == null) {
+            notFound(context, "Service worker not packaged in this build");
+            return;
+        }
+        writeCachedAsset(context, asset, "text/javascript; charset=utf-8", "no-cache", null,
+                Map.of("Service-Worker-Allowed", "/"));
+    }
+
     private void serveClasspathResource(final HttpAdapter.RequestContext context, final String resource,
             final String contentType, final String cacheControl) throws IOException {
         final var asset = loadCachedAsset(resource, false);
@@ -296,11 +351,17 @@ public final class ApiRoutes {
             notFound(context, "Asset not packaged in this build");
             return;
         }
-        writeCachedAsset(context, asset, contentType, cacheControl, null);
+        writeCachedAsset(context, asset, contentType, cacheControl, null, Map.of());
     }
 
     private void writeCachedAsset(final HttpAdapter.RequestContext context, final CachedAsset asset,
             final String contentType, final String cacheControl, final String referrerPolicy) throws IOException {
+        writeCachedAsset(context, asset, contentType, cacheControl, referrerPolicy, Map.of());
+    }
+
+    private void writeCachedAsset(final HttpAdapter.RequestContext context, final CachedAsset asset,
+            final String contentType, final String cacheControl, final String referrerPolicy,
+            final Map<String, String> extraHeaders) throws IOException {
         if (!context.response().claim()) {
             return;
         }
@@ -313,6 +374,7 @@ public final class ApiRoutes {
         if (referrerPolicy != null) {
             headers.set("Referrer-Policy", referrerPolicy);
         }
+        extraHeaders.forEach(headers::set);
         if (asset.gzip() != null) {
             headers.set("Vary", "Accept-Encoding");
         }

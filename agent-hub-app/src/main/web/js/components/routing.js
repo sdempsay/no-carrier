@@ -8,7 +8,7 @@ export const routingMethods = {
       if (!this.channels.length) return;
       const path = this.$router.path;
       const slug = this.$router.params.slug;
-      const routed = slug ? this.channels.find((c) => c.slug === slug) : null;
+      const routed = slug ? this.channels.find((c) => c.slug === slug || c.id === slug) : null;
       if (path === "/" || !routed) {
         // Redirect to the stored/first channel. The redirect only re-runs this sync
         // via the $router watch, so return the target's load directly: loadAll awaits
@@ -26,6 +26,12 @@ export const routingMethods = {
           return this._channelLoadPromise;
         }
         return;
+      }
+      // Push deep links use opaque channel UUIDs so push payloads never carry channel names;
+      // canonicalize to the channel slug while preserving ?thread=... query parameters.
+      if (routed.slug && slug !== routed.slug) {
+        const search = (typeof window !== "undefined" && window.location && window.location.search) || "";
+        this.$router.replace("/channels/" + routed.slug + search);
       }
       // Returned so loadAll can await the initial channel load before draining buffered events;
       // other callers (router watch) ignore it.
