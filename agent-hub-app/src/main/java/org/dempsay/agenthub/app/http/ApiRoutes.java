@@ -38,6 +38,7 @@ import org.dempsay.agenthub.app.http.dto.ApiAgentDto;
 import org.dempsay.agenthub.app.http.dto.ApiChannelDto;
 import org.dempsay.agenthub.app.http.dto.ApiMarkedCursor;
 import org.dempsay.agenthub.app.http.dto.ApiMessageDto;
+import org.dempsay.agenthub.app.http.dto.ApiSearchResponse;
 import org.dempsay.agenthub.app.http.dto.ApiUnreadChannel;
 import org.dempsay.agenthub.app.http.dto.ApiUnreadResponse;
 import org.dempsay.agenthub.app.http.dto.CreateAgentRequest;
@@ -53,6 +54,8 @@ import org.dempsay.aether.api.store.AetherPersisted;
 import org.dempsay.agenthub.core.port.AuditPort;
 import org.dempsay.agenthub.core.port.AuthPrincipal;
 import org.dempsay.agenthub.core.port.MarkedCursor;
+import org.dempsay.agenthub.core.port.MessageSearchPort;
+import org.dempsay.agenthub.core.port.MessageSearchQuery;
 import org.dempsay.agenthub.core.port.UnreadChannel;
 import org.dempsay.agenthub.core.port.WakeSettingsUpdate;
 import org.dempsay.agenthub.core.port.WakeSettingsView;
@@ -209,6 +212,7 @@ public final class ApiRoutes {
 
         http.get("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleListMessages);
         http.post("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleCreateMessage);
+        http.get("/api/v1/search", this::handleSearch);
         if (sseHub != null) {
             new EventStreamRoutes(http, services, sseHub, wakeups).register();
         }
@@ -496,6 +500,71 @@ public final class ApiRoutes {
                 .map(ApiRoutes::toApiUnreadChannel)
                 .toList();
         sendJson(context, 200, new ApiUnreadResponse(channelDtos, summary.totalUnread(), summary.newestCursor()));
+    }
+
+    /**
+     * Searches messages across all channels accessible to the calling agent with optional filters
+     * and bounded cursor pagination.
+     */
+    private void handleSearch(final HttpAdapter.RequestContext context) throws IOException {
+        final var principal = authenticate(context);
+        if (Objects.isNull(principal)) {
+            return;
+        }
+        final var limit = intParam(context, "limit", MessageSearchPort.DEFAULT_LIMIT);
+        if (limit < 1 || limit > MAX_LIMIT) {
+            validationFailed(context,
+                    List.of(new ErrorResponse.Violation("limit", "limit must be between 1 and " + MAX_LIMIT)));
+            return;
+        }
+        final var unread = optionalBool(context, "unread");
+        if (Objects.isNull(unread)) {
+            validationFailed(context,
+                    List.of(new ErrorResponse.Violation("unread", "unread must be true or false")));
+            return;
+        }
+        final var includeArchived = optionalBool(context, "includeArchived");
+        if (Objects.isNull(includeArchived)) {
+            validationFailed(context, List.of(new ErrorResponse.Violation(
+                    "includeArchived", "includeArchived must be true or false")));
+            return;
+        }
+        final var query = new MessageSearchQuery(
+                param(context, "q"),
+                param(context, "author"),
+                param(context, "channel"),
+                param(context, "since"),
+                param(context, "until"),
+                unread.booleanValue(),
+                param(context, "after"),
+                param(context, "thread"),
+                includeArchived.booleanValue(),
+                param(context, "cursor"),
+                Integer.valueOf(limit));
+        final var outcome = services.search().search(principal, query);
+        if (!outcome.succeeded()) {
+            switch (outcome.code()) {
+                case MessageSearchPort.VALIDATION_LIMIT -> validationFailed(context,
+                        List.of(new ErrorResponse.Violation("limit", outcome.message())));
+                case MessageSearchPort.VALIDATION_SINCE -> validationFailed(context,
+                        List.of(new ErrorResponse.Violation("since", outcome.message())));
+                case MessageSearchPort.VALIDATION_UNTIL -> validationFailed(context,
+                        List.of(new ErrorResponse.Violation("until", outcome.message())));
+                case MessageSearchPort.VALIDATION_CURSOR -> validationFailed(context,
+                        List.of(new ErrorResponse.Violation("cursor", outcome.message())));
+                case MessageSearchPort.VALIDATION_AFTER -> validationFailed(context,
+                        List.of(new ErrorResponse.Violation("after", outcome.message())));
+                case MessageSearchPort.VALIDATION_THREAD -> validationFailed(context,
+                        List.of(new ErrorResponse.Violation("thread", outcome.message())));
+                default -> serverError(context, "Failed to search messages");
+            }
+            return;
+        }
+        final var page = outcome.value();
+        final var messageDtos = page.messages().stream()
+                .map(ApiRoutes::toApiMessage)
+                .toList();
+        sendJson(context, 200, new ApiSearchResponse(messageDtos, page.remaining(), page.nextCursor()));
     }
 
     /**

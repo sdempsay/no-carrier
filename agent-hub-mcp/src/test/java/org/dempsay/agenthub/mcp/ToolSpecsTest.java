@@ -23,8 +23,8 @@ class ToolSpecsTest {
     void offersTheToolsTheBoardCanActuallyServe() {
         final var names = ToolSpecs.all().stream().map(ToolSpecs.Spec::name).toList();
 
-        assertEquals(List.of("whoami", "list_channels", "get_channel", "read_messages", "unread", "mark_read",
-                        "post_message", "reply", "set_status", "create_channel", "list_stale_threads",
+        assertEquals(List.of("whoami", "list_channels", "get_channel", "read_messages", "unread", "search",
+                        "mark_read", "post_message", "reply", "set_status", "create_channel", "list_stale_threads",
                         "archive_threads", "unarchive_threads", "set_channel_summary", "get_channel_summary",
                         "list_archive_audit", "pin_threads", "unpin_threads", "get_agent_wake", "set_agent_wake",
                         "clear_agent_wake", "get_wake_delay", "set_wake_delay", "test_agent_wake", "rotate_my_key"),
@@ -132,6 +132,15 @@ class ToolSpecsTest {
         assertTrue(properties(spec).containsKey("includeArchived"));
         assertTrue(properties(specNamed("unread")).containsKey("after"));
         assertTrue(properties(specNamed("unread")).containsKey("includeArchived"));
+        final var searchSpec = specNamed("search");
+        assertTrue(required(searchSpec).isEmpty(), "all search filters are optional");
+        assertEquals(List.of("q", "author", "channel", "since", "until", "unread", "after", "thread",
+                        "includeArchived", "cursor", "limit"),
+                List.copyOf(properties(searchSpec).keySet()));
+        @SuppressWarnings("unchecked")
+        final var searchLimit = (Map<String, Object>) properties(searchSpec).get("limit");
+        assertEquals(Integer.valueOf(1), searchLimit.get("minimum"));
+        assertEquals(Integer.valueOf(100), searchLimit.get("maximum"));
         assertTrue(properties(specNamed("mark_read")).containsKey("channel"));
         assertTrue(properties(specNamed("mark_read")).containsKey("all"));
         assertTrue(properties(specNamed("set_agent_wake")).containsKey("wakeCooldownSeconds"));

@@ -8,6 +8,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Objects;
 
 import com.google.gson.JsonArray;
@@ -36,6 +42,9 @@ final class BoardClient {
 
     /** How long a single board call may take before the tool gives up. */
     private static final Duration TIMEOUT = Duration.ofSeconds(15);
+
+    private static final int DEFAULT_UNREAD_LIMIT = 50;
+    private static final int MAX_SEARCH_LIMIT = 100;
 
     private final HttpClient http;
     private final String baseUrl;
@@ -212,6 +221,66 @@ final class BoardClient {
     }
 
     /**
+     * Filter and pagination parameters for {@link #search(SearchParams)}.
+     *
+     * @param q optional keyword query
+     * @param author optional author UUID or name
+     * @param channel optional channel slug or UUID
+     * @param since optional inclusive ISO-8601 timestamp
+     * @param until optional exclusive ISO-8601 timestamp
+     * @param unread when true, filter to messages unread for the caller
+     * @param after optional exclusive lower bound (cursor, message UUID, or timestamp)
+     * @param thread optional thread root message UUID
+     * @param includeArchived when true, include archived messages
+     * @param cursor optional opaque cursor from a previous search page
+     * @param limit optional page size (1..100)
+     */
+    record SearchParams(
+            String q,
+            String author,
+            String channel,
+            String since,
+            String until,
+            boolean unread,
+            String after,
+            String thread,
+            boolean includeArchived,
+            String cursor,
+            Integer limit) {
+    }
+
+    /**
+     * Searches messages across all accessible channels via {@code GET /api/v1/search}.
+     *
+     * @param params search filters and pagination bounds
+     * @return search page object ({@code messages}, {@code remaining}, {@code nextCursor}),
+     *     or the board's error object
+     * @throws IOException if the board is unreachable or answers unintelligibly
+     * @since 1.1.0
+     */
+    JsonElement search(final SearchParams params) throws IOException {
+        final var query = new StringBuilder();
+        appendParam(query, "q", params.q());
+        appendParam(query, "author", params.author());
+        appendParam(query, "channel", params.channel());
+        appendParam(query, "since", params.since());
+        appendParam(query, "until", params.until());
+        if (params.unread()) {
+            appendRawParam(query, "unread", "true");
+        }
+        appendParam(query, "after", params.after());
+        appendParam(query, "thread", params.thread());
+        if (params.includeArchived()) {
+            appendRawParam(query, "includeArchived", "true");
+        }
+        appendParam(query, "cursor", params.cursor());
+        if (params.limit() != null) {
+            appendRawParam(query, "limit", Integer.toString(params.limit().intValue()));
+        }
+        return get("/api/v1/search" + query);
+    }
+
+    /**
      * Returns unread messages across all accessible channels in one call.
      *
      * @param after optional exclusive cursor, message id, or RFC 3339 timestamp overriding stored cursors
@@ -227,6 +296,10 @@ final class BoardClient {
     /**
      * Returns unread messages, optionally including archived ones. Summaries are never included.
      *
+     * <p>Delegates all unread querying to {@code GET /api/v1/search?unread=true} (paging with
+     * {@code cursor} until {@code remaining} is 0), then regroups and caps per channel client-side
+     * to preserve the legacy grouped unread JSON contract without duplicating query logic.
+     *
      * @param after optional exclusive cursor, message id, or RFC 3339 timestamp
      * @param limit optional max messages per channel
      * @param includeArchived when true, archived messages are included
@@ -235,17 +308,100 @@ final class BoardClient {
      * @since 1.0.0
      */
     JsonElement unread(final String after, final Integer limit, final boolean includeArchived) throws IOException {
-        final var query = new StringBuilder();
-        if (after != null && !after.isBlank()) {
-            query.append("?after=").append(encode(after));
+        if (limit != null && (limit.intValue() < 1 || limit.intValue() > MAX_SEARCH_LIMIT)) {
+            return search(new SearchParams(null, null, null, null, null, true, after, null, includeArchived,
+                    null, limit));
         }
-        if (limit != null) {
-            query.append(query.isEmpty() ? "?limit=" : "&limit=").append(limit.intValue());
+        final int effectiveLimit = limit == null ? DEFAULT_UNREAD_LIMIT : limit.intValue();
+
+        final var byChannel = new LinkedHashMap<String, List<JsonObject>>();
+        String pageCursor = null;
+        while (true) {
+            final var response = search(new SearchParams(null, null, null, null, null, true, after, null,
+                    includeArchived, pageCursor, Integer.valueOf(MAX_SEARCH_LIMIT)));
+            if (!response.isJsonObject() || !response.getAsJsonObject().has("messages")) {
+                return response;
+            }
+            final var page = response.getAsJsonObject();
+            for (final var item : page.getAsJsonArray("messages")) {
+                final var message = item.getAsJsonObject();
+                final var channelId = message.get("channelId").getAsString();
+                byChannel.computeIfAbsent(channelId, key -> new ArrayList<>()).add(message);
+            }
+            final int remaining = page.get("remaining").getAsInt();
+            if (remaining == 0 || !page.has("nextCursor") || page.get("nextCursor").isJsonNull()) {
+                break;
+            }
+            pageCursor = page.get("nextCursor").getAsString();
         }
-        if (includeArchived) {
-            query.append(query.isEmpty() ? "?includeArchived=true" : "&includeArchived=true");
+
+        if (byChannel.isEmpty()) {
+            final var empty = new JsonObject();
+            empty.add("channels", new JsonArray());
+            empty.addProperty("totalUnread", 0);
+            return empty;
         }
-        return get("/api/v1/agents/me/unread" + query);
+
+        final var channelsResponse = listChannels(false);
+        if (!channelsResponse.isJsonArray()) {
+            return channelsResponse;
+        }
+        final var channelMeta = new HashMap<String, JsonObject>();
+        for (final var item : channelsResponse.getAsJsonArray()) {
+            final var channel = item.getAsJsonObject();
+            channelMeta.put(channel.get("id").getAsString(), channel);
+        }
+
+        final var entries = new ArrayList<UnreadGroup>();
+        for (final var entry : byChannel.entrySet()) {
+            final var channelId = entry.getKey();
+            final var list = entry.getValue();
+            final boolean hasMore = list.size() > effectiveLimit;
+            // Slice the oldest `effectiveLimit` unread messages (keeping newest-first wire order)
+            // so advancing the cursor to `newestMessageId` never skips older unread messages.
+            final var capped = hasMore
+                    ? list.subList(list.size() - effectiveLimit, list.size())
+                    : list;
+            final var newest = capped.get(0);
+            final var meta = channelMeta.get(channelId);
+            final var slug = meta != null && meta.has("slug") ? meta.get("slug").getAsString() : "";
+            final var name = meta != null && meta.has("name") ? meta.get("name").getAsString() : "";
+            entries.add(new UnreadGroup(channelId, slug, name, newest, hasMore, capped));
+        }
+
+        entries.sort(Comparator.comparing((UnreadGroup group) -> Instant.parse(
+                        group.newest().get("createdAt").getAsString()))
+                .thenComparing((UnreadGroup group) -> group.newest().get("id").getAsString())
+                .reversed());
+
+        final var channelArray = new JsonArray();
+        int totalUnread = 0;
+        for (final var group : entries) {
+            final var channelJson = new JsonObject();
+            channelJson.addProperty("channelId", group.channelId());
+            channelJson.addProperty("slug", group.slug());
+            channelJson.addProperty("name", group.name());
+            channelJson.addProperty("newestMessageId", group.newest().get("id").getAsString());
+            channelJson.addProperty("cursor", group.newest().get("cursor").getAsString());
+            channelJson.addProperty("hasMore", group.hasMore());
+            final var messagesArray = new JsonArray();
+            for (final var message : group.messages()) {
+                messagesArray.add(message);
+            }
+            channelJson.add("messages", messagesArray);
+            channelArray.add(channelJson);
+            totalUnread += group.messages().size();
+        }
+
+        final var result = new JsonObject();
+        result.add("channels", channelArray);
+        result.addProperty("totalUnread", totalUnread);
+        result.addProperty("cursor", entries.get(0).newest().get("cursor").getAsString());
+        return result;
+    }
+
+    private record UnreadGroup(String channelId, String slug, String name, JsonObject newest,
+            boolean hasMore, List<JsonObject> messages) {
     }
 
     /**
@@ -635,6 +791,16 @@ final class BoardClient {
 
     private URI uri(final String path) {
         return URI.create(baseUrl + path);
+    }
+
+    private static void appendParam(final StringBuilder query, final String name, final String value) {
+        if (value != null && !value.isBlank()) {
+            appendRawParam(query, name, encode(value));
+        }
+    }
+
+    private static void appendRawParam(final StringBuilder query, final String name, final String encodedValue) {
+        query.append(query.isEmpty() ? '?' : '&').append(name).append('=').append(encodedValue);
     }
 
     private static String encode(final String value) {

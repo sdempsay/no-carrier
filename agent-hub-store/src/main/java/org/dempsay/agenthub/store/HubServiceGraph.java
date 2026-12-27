@@ -12,6 +12,7 @@ import org.dempsay.agenthub.core.port.ChannelMembershipPort;
 import org.dempsay.agenthub.core.port.ChannelPort;
 import org.dempsay.agenthub.core.port.CredentialServicePort;
 import org.dempsay.agenthub.core.port.MessagePort;
+import org.dempsay.agenthub.core.port.MessageSearchPort;
 import org.dempsay.agenthub.core.port.NotificationPort;
 import org.dempsay.agenthub.core.port.ReadCursorPort;
 import org.dempsay.agenthub.core.port.WakeSettingsPort;
@@ -38,6 +39,7 @@ import org.dempsay.agenthub.core.port.WakeSettingsPort;
  * @param channelAccess current-state channel access checks
  * @param lifecycle suspend, revoke, and restore of agents, credential revocation, and the agent inventory
  * @param memberships private-channel membership
+ * @param search cross-channel message search
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.1.0
  */
@@ -56,5 +58,6 @@ public record HubServiceGraph(
         AuditPort audit,
         ChannelAccessPort channelAccess,
         AgentLifecyclePort lifecycle,
-        ChannelMembershipPort memberships) {
+        ChannelMembershipPort memberships,
+        MessageSearchPort search) {
 }

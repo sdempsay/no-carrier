@@ -50,6 +50,10 @@ class ToolsListDeterminismTest {
         assertEquals(List.of("channel", "upTo", "all"),
                 List.copyOf(properties(specNamed("mark_read")).keySet()),
                 "mark_read properties must keep declaration order across JVM starts");
+        assertEquals(List.of("q", "author", "channel", "since", "until", "unread", "after", "thread",
+                        "includeArchived", "cursor", "limit"),
+                List.copyOf(properties(specNamed("search")).keySet()),
+                "search properties must keep declaration order across JVM starts");
     }
 
     @Test

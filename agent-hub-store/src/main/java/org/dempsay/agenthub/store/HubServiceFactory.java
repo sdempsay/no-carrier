@@ -29,6 +29,7 @@ import org.dempsay.agenthub.core.service.ChannelAccessService;
 import org.dempsay.agenthub.core.service.ChannelMembershipService;
 import org.dempsay.agenthub.core.service.ChannelService;
 import org.dempsay.agenthub.core.service.CredentialServiceImpl;
+import org.dempsay.agenthub.core.service.MessageSearchService;
 import org.dempsay.agenthub.core.service.MessageService;
 import org.dempsay.agenthub.core.service.ReadCursorService;
 import org.dempsay.agenthub.core.service.WakeSettingsService;
@@ -122,6 +123,8 @@ public final class HubServiceFactory {
                 ? new FsHubSettingsDtoStore(dataDir)
                 : new MemoryHubSettingsDtoStore();
 
+        final var search = new MessageSearchService(readCursorStore, messagesAccess, channels, agents, authorization);
+
         return new HubServiceGraph(
                 agents,
                 credentials,
@@ -132,12 +135,13 @@ public final class HubServiceFactory {
                 notifications,
                 new BootstrapCredentialService(agents, credentials),
                 new WakeSettingsService(agents, settingsStore, channels),
-                new ReadCursorService(readCursorStore, messagesAccess, channels, authorization),
+                new ReadCursorService(readCursorStore, messagesAccess, channels, authorization, search),
                 new ArchiveService(messagesAccess, channels, agents, auditStore, authorization, Clock.systemUTC()),
                 new AuditService(auditEntryStore),
                 new ChannelAccessService(channels, agents, authorization),
                 new AgentLifecycleService(agents, credentials),
-                memberships);
+                memberships,
+                search);
     }
 
     private static void createDirectories(final Path dataDir) {

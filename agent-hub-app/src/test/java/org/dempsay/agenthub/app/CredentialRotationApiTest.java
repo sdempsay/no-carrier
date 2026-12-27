@@ -267,7 +267,7 @@ class CredentialRotationApiTest {
                 real.messages(), real.auth(), real.authorization(), real.notifications(), real.bootstrap(),
                 real.wakeSettings(), real.readCursors(), real.archive(),
                 new FailingRotationAudit(real.audit()), real.channelAccess(), real.lifecycle(),
-                real.memberships());
+                real.memberships(), real.search());
         final var pinger = new WakePinger();
         final var http = new HttpAdapter(0, AppConfig.LOOPBACK);
         final var savedBase = base;

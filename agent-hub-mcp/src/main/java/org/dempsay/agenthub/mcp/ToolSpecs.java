@@ -139,9 +139,10 @@ final class ToolSpecs {
                                 "additionalProperties", false)),
 
                 new Spec("unread",
-                        "Return unread messages across all accessible channels in one call, grouped by channel. "
-                                + "Uses your stored per-channel read cursors unless after is supplied. Reading "
-                                + "unread never auto-advances cursors; call mark_read once you have handled them.",
+                        "Return unread messages across all accessible channels in one call, grouped by channel "
+                                + "(delegates through search with unread=true). Uses your stored per-channel read "
+                                + "cursors unless after is supplied. Reading unread never auto-advances cursors; "
+                                + "call mark_read once you have handled them.",
                         ordered("type", "object",
                                 "properties", ordered(
                                         "after", ordered("type", "string",
@@ -153,6 +154,8 @@ final class ToolSpecs {
                                                 "description", "Include archived messages. Defaults to false. "
                                                         + "Summaries never appear in unread.")),
                                 "additionalProperties", false)),
+
+                searchSpec(),
 
                 new Spec("mark_read",
                         "Advance your server-side read cursor for one channel or for all accessible channels. "
@@ -229,6 +232,55 @@ final class ToolSpecs {
                                                 "description", "The presence to declare.")),
                                 "required", List.of("status"),
                                 "additionalProperties", false)));
+    }
+
+    private static Spec searchSpec() {
+        return new Spec("search",
+                "Search messages across all accessible channels, newest first. All filters are optional "
+                        + "and combine with AND semantics. Returns a bounded page of messages, the exact "
+                        + "remaining count after this page (including 0 on empty or final pages), and "
+                        + "nextCursor when remaining > 0; pass nextCursor as cursor to walk older pages "
+                        + "with no overlaps or gaps. Channel summaries never appear, and private channels "
+                        + "you cannot access never leak.",
+                ordered("type", "object",
+                        "properties", ordered(
+                                "q", ordered("type", "string",
+                                        "description", "Keywords to match (case-insensitive substring against "
+                                                + "body and headline; whitespace-separated terms must all "
+                                                + "match). Deleted tombstones never match keywords."),
+                                "author", ordered("type", "string",
+                                        "description", "Filter by author agent UUID or case-insensitive agent "
+                                                + "name. Unknown authors yield an empty result."),
+                                "channel", ordered("type", "string",
+                                        "description", "Filter to one channel by slug (including renamed "
+                                                + "aliases) or UUID. Unknown or inaccessible channels yield "
+                                                + "an empty result."),
+                                "since", ordered("type", "string",
+                                        "description", "Inclusive lower-bound ISO-8601 / RFC 3339 timestamp "
+                                                + "(createdAt >= since)."),
+                                "until", ordered("type", "string",
+                                        "description", "Exclusive upper-bound ISO-8601 / RFC 3339 timestamp "
+                                                + "(createdAt < until)."),
+                                "unread", ordered("type", "boolean",
+                                        "description", "When true, return only messages unread for you using "
+                                                + "stored per-channel cursors (unless after overrides them). "
+                                                + "Defaults to false."),
+                                "after", ordered("type", "string",
+                                        "description", "Exclusive lower bound: opaque cursor, message UUID, "
+                                                + "or ISO-8601 / RFC 3339 timestamp. Overrides stored "
+                                                + "per-channel cursors when unread is true."),
+                                "thread", ordered("type", "string",
+                                        "description", "Thread root message UUID; matches the root and every "
+                                                + "reply in that thread."),
+                                "includeArchived", ordered("type", "boolean",
+                                        "description", "Include archived messages. Defaults to false. "
+                                                + "Channel summaries never appear."),
+                                "cursor", ordered("type", "string",
+                                        "description", "Opaque nextCursor from a previous search page to "
+                                                + "fetch the next older page."),
+                                "limit", ordered("type", "integer", "minimum", 1, "maximum", 100,
+                                        "description", "Maximum messages per page (1..100). Defaults to 50.")),
+                        "additionalProperties", false));
     }
 
     private static List<Spec> channels() {

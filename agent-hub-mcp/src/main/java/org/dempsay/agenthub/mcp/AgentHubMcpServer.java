@@ -184,6 +184,19 @@ public final class AgentHubMcpServer {
                                 optionalTextArg(request, "after"),
                                 optionalIntArg(request, "limit"),
                                 boolArg(request, "includeArchived", false))))
+                .toolCall(tool(json, "search"), (exchange, request) -> respond(preCallHook,
+                        () -> client.search(new BoardClient.SearchParams(
+                                optionalTextArg(request, "q"),
+                                optionalTextArg(request, "author"),
+                                optionalTextArg(request, "channel"),
+                                optionalTextArg(request, "since"),
+                                optionalTextArg(request, "until"),
+                                boolArg(request, "unread", false),
+                                optionalTextArg(request, "after"),
+                                optionalTextArg(request, "thread"),
+                                boolArg(request, "includeArchived", false),
+                                optionalTextArg(request, "cursor"),
+                                optionalIntArg(request, "limit")))))
                 .toolCall(tool(json, "mark_read"), (exchange, request) -> respond(preCallHook,
                         () -> client.markRead(
                                 optionalTextArg(request, "channel"),

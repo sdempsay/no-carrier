@@ -3,11 +3,10 @@ package org.dempsay.agenthub.core.service;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -22,6 +21,8 @@ import org.dempsay.agenthub.core.port.AuthPrincipal;
 import org.dempsay.agenthub.core.port.AuthorizationPort;
 import org.dempsay.agenthub.core.port.ChannelPort;
 import org.dempsay.agenthub.core.port.MarkedCursor;
+import org.dempsay.agenthub.core.port.MessageSearchPort;
+import org.dempsay.agenthub.core.port.MessageSearchQuery;
 import org.dempsay.agenthub.core.port.ReadCursorPort;
 import org.dempsay.agenthub.core.port.UnreadChannel;
 import org.dempsay.agenthub.core.port.UnreadSummary;
@@ -52,10 +53,11 @@ public final class ReadCursorService implements ReadCursorPort {
     private final IndexedMessageAccess messages;
     private final ChannelPort channels;
     private final AuthorizationPort authorization;
+    private final MessageSearchPort search;
     private final ConcurrentHashMap<String, Object> writeLocks = new ConcurrentHashMap<>();
 
     /**
-     * Creates the read-cursor service.
+     * Creates the read-cursor service with its own search service instance.
      *
      * @param cursors read cursor store
      * @param messages indexed message access; archived rows are not opened unless requested
@@ -67,10 +69,31 @@ public final class ReadCursorService implements ReadCursorPort {
             final IndexedMessageAccess messages,
             final ChannelPort channels,
             final AuthorizationPort authorization) {
+        this(cursors, messages, channels, authorization,
+                new MessageSearchService(cursors, messages, channels, null, authorization));
+    }
+
+    /**
+     * Creates the read-cursor service backed by a shared {@link MessageSearchPort}.
+     *
+     * @param cursors read cursor store
+     * @param messages indexed message access; archived rows are not opened unless requested
+     * @param channels channel port
+     * @param authorization authorization port
+     * @param search shared search service used by {@link #unread}
+     * @since 1.1.0
+     */
+    public ReadCursorService(
+            final ReadCursorDtoStore cursors,
+            final IndexedMessageAccess messages,
+            final ChannelPort channels,
+            final AuthorizationPort authorization,
+            final MessageSearchPort search) {
         this.cursors = cursors;
         this.messages = messages;
         this.channels = channels;
         this.authorization = authorization;
+        this.search = search;
     }
 
     @Override
@@ -85,56 +108,37 @@ public final class ReadCursorService implements ReadCursorPort {
         if (Objects.isNull(principal)) {
             return ExceptionalResponse.failure();
         }
-        final var accessible = accessibleChannels(principal);
-        if (accessible.wasError()) {
-            return ExceptionalResponse.failure();
-        }
-        final var accessibleIds = new HashSet<String>();
-        for (final var channel : accessible.response()) {
-            accessibleIds.add(channel.metadata().id());
-        }
-
-        final AfterBound explicitAfter;
-        if (Objects.nonNull(after) && !after.isBlank()) {
-            final var parsed = AfterBound.parse(after, id -> readAccessibleMessage(id, accessibleIds), null);
-            if (parsed.wasError()) {
-                return ExceptionalResponse.failure();
-            }
-            explicitAfter = parsed.response();
-        } else {
-            explicitAfter = null;
-        }
-
-        final Map<String, MessageCursor> storedCursors;
-        if (Objects.isNull(explicitAfter)) {
-            final var loaded = loadAgentCursors(principal.agentId().toString());
-            if (loaded.wasError()) {
-                return ExceptionalResponse.failure();
-            }
-            storedCursors = loaded.response();
-        } else {
-            storedCursors = Map.of();
-        }
-
         final int effectiveLimit = Math.min(limitPerChannel > 0 ? limitPerChannel : DEFAULT_LIMIT, MAX_LIMIT);
 
-        final var unreadChannels = new ArrayList<UnreadChannel>();
-        for (final var channel : accessible.response()) {
-            final var channelId = channel.metadata().id();
-            final var loadedMessages = messages.load(channelId, includeArchived);
-            if (loadedMessages.wasError()) {
+        // Delegate all unread querying/filtering/ordering to MessageSearchPort, paging through
+        // search results until remaining is 0, then regroup and cap per channel for the legacy
+        // grouped UnreadSummary contract.
+        final var byChannel = new LinkedHashMap<String, List<AetherPersisted<MessageDto>>>();
+        String pageCursor = null;
+        while (true) {
+            final var outcome = search.search(principal,
+                    MessageSearchQuery.unread(after, includeArchived, pageCursor, MessageSearchPort.MAX_LIMIT));
+            if (!outcome.succeeded()) {
                 return ExceptionalResponse.failure();
             }
-            final var list = new ArrayList<>(loadedMessages.response());
-            list.removeIf(message -> hiddenFromUnread(message.resource(), includeArchived));
-            if (list.isEmpty()) {
-                continue;
+            final var page = outcome.value();
+            for (final var message : page.messages()) {
+                byChannel.computeIfAbsent(message.resource().channelId(), key -> new ArrayList<>()).add(message);
             }
-            list.sort(NEWEST_FIRST);
-            filterUnread(list, explicitAfter, storedCursors.get(channelId));
-            if (list.isEmpty()) {
-                continue;
+            if (page.remaining() == 0 || Objects.isNull(page.nextCursor())) {
+                break;
             }
+            pageCursor = page.nextCursor();
+        }
+
+        final var unreadChannels = new ArrayList<UnreadChannel>();
+        for (final var entry : byChannel.entrySet()) {
+            final var channelId = entry.getKey();
+            final var loadedChannel = channels.get(UUID.fromString(channelId));
+            if (loadedChannel.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            final var list = entry.getValue();
             final boolean hasMore = list.size() > effectiveLimit;
             // Slice the oldest `effectiveLimit` unread messages (keeping newest-first wire order)
             // so advancing the cursor to `newestMessageId` never skips older unread messages.
@@ -143,7 +147,8 @@ public final class ReadCursorService implements ReadCursorPort {
                     : List.copyOf(list);
             final var newest = capped.get(0);
             final var newestCursor = MessageCursor.of(newest.metadata().createdAt(), newest.metadata().id()).encode();
-            unreadChannels.add(new UnreadChannel(channel, capped, newest.metadata().id(), newestCursor, hasMore));
+            unreadChannels.add(
+                    new UnreadChannel(loadedChannel.response(), capped, newest.metadata().id(), newestCursor, hasMore));
         }
 
         unreadChannels.sort(Comparator.comparing(
@@ -212,7 +217,7 @@ public final class ReadCursorService implements ReadCursorPort {
                 return ExceptionalResponse.failure();
             }
             final var list = new ArrayList<>(loadedMessages.response());
-            list.removeIf(message -> hiddenFromUnread(message.resource(), false));
+            list.removeIf(message -> MessageSearchService.hiddenFromUnread(message.resource(), false));
             if (list.isEmpty()) {
                 continue;
             }
@@ -247,15 +252,6 @@ public final class ReadCursorService implements ReadCursorPort {
                 principal, channel.metadata().id(), PUBLIC_VISIBILITY.equals(channel.resource().visibility()));
     }
 
-    private ExceptionalResponse<AetherPersisted<MessageDto>> readAccessibleMessage(
-            final UUID messageId, final Set<String> accessibleChannelIds) {
-        final var read = messages.read(messageId.toString());
-        if (read.wasError() || !accessibleChannelIds.contains(read.response().resource().channelId())) {
-            return ExceptionalResponse.failure();
-        }
-        return ExceptionalResponse.success(read.response());
-    }
-
     private ExceptionalResponse<ResolvedMark> resolveMarkTarget(final String channelId, final String upTo) {
         if (Objects.isNull(upTo) || upTo.isBlank()) {
             final var loaded = messages.load(channelId, false);
@@ -264,7 +260,7 @@ public final class ReadCursorService implements ReadCursorPort {
             }
             AetherPersisted<MessageDto> newest = null;
             for (final var item : loaded.response()) {
-                if (hiddenFromUnread(item.resource(), false)) {
+                if (MessageSearchService.hiddenFromUnread(item.resource(), false)) {
                     continue;
                 }
                 if (Objects.isNull(newest) || NEWEST_FIRST.compare(item, newest) < 0) {
@@ -359,22 +355,6 @@ public final class ReadCursorService implements ReadCursorPort {
         return ExceptionalResponse.success(new MarkedCursor(channelId, slug, target.id(), encoded));
     }
 
-    private ExceptionalResponse<Map<String, MessageCursor>> loadAgentCursors(final String agentId) {
-        final var records = loadAgentCursorRecords(agentId);
-        if (records.wasError()) {
-            return ExceptionalResponse.failure();
-        }
-        final var map = new HashMap<String, MessageCursor>();
-        for (final var entry : records.response().entrySet()) {
-            final var decoded = ExceptionalSupplier.of(
-                    () -> MessageCursor.decode(entry.getValue().resource().lastReadCursor())).execute();
-            if (decoded.wasNoError()) {
-                map.put(entry.getKey(), decoded.response());
-            }
-        }
-        return ExceptionalResponse.success(map);
-    }
-
     private ExceptionalResponse<Map<String, AetherPersisted<ReadCursorDto>>> loadAgentCursorRecords(
             final String agentId) {
         final var listed = cursors.list(e -> { }, AetherPrincipal.system());
@@ -384,26 +364,10 @@ public final class ReadCursorService implements ReadCursorPort {
         final var byChannel = new HashMap<String, AetherPersisted<ReadCursorDto>>();
         for (final var item : listed.response()) {
             if (agentId.equals(item.resource().agentId())) {
-                byChannel.merge(item.resource().channelId(), item, ReadCursorService::newerCursorRecord);
+                byChannel.merge(item.resource().channelId(), item, MessageSearchService::newerCursorRecord);
             }
         }
         return ExceptionalResponse.success(byChannel);
-    }
-
-    private static AetherPersisted<ReadCursorDto> newerCursorRecord(
-            final AetherPersisted<ReadCursorDto> left,
-            final AetherPersisted<ReadCursorDto> right) {
-        final var leftDecoded = ExceptionalSupplier.of(
-                () -> MessageCursor.decode(left.resource().lastReadCursor())).execute();
-        final var rightDecoded = ExceptionalSupplier.of(
-                () -> MessageCursor.decode(right.resource().lastReadCursor())).execute();
-        if (leftDecoded.wasError()) {
-            return right;
-        }
-        if (rightDecoded.wasError()) {
-            return left;
-        }
-        return rightDecoded.response().isNewerThan(leftDecoded.response()) ? right : left;
     }
 
     private ExceptionalResponse<MarkedCursor> storedCursor(final String agentId, final String channelId,
@@ -420,27 +384,8 @@ public final class ReadCursorService implements ReadCursorPort {
                 existing.resource().lastReadCursor()));
     }
 
-    private static boolean hiddenFromUnread(final MessageDto message, final boolean includeArchived) {
-        if (message.isSummary()) {
-            return true;
-        }
-        if (message.isArchived()) {
-            return !includeArchived;
-        }
-        return message.suppressesUnread();
-    }
-
     private static boolean isCursorNoOp(final MessageDto message) {
         return message.isArchived() || message.isSummary();
-    }
-
-    private static void filterUnread(final List<AetherPersisted<MessageDto>> list,
-            final AfterBound explicitAfter, final MessageCursor storedCursor) {
-        if (Objects.nonNull(explicitAfter)) {
-            list.removeIf(m -> !explicitAfter.matches(m.metadata().createdAt(), m.metadata().id()));
-        } else if (Objects.nonNull(storedCursor)) {
-            list.removeIf(m -> !MessageCursor.of(m.metadata().createdAt(), m.metadata().id()).isNewerThan(storedCursor));
-        }
     }
 
     /**

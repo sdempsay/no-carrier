@@ -506,6 +506,111 @@ class AgentHubMcpToolsTest {
         assertEquals(180, withCooldown.get("wakeCooldownSeconds").getAsInt());
     }
 
+    @Test
+    void searchFiltersPagesAndEnforcesPrivateChannelIsolation() throws Exception {
+        createChannel("general");
+        createChannel("vault", "private");
+        final var alice = createAgent("alice", "automated");
+        final var bob = createAgent("bob", "automated");
+
+        final var root = client(alice.key()).postMessage("general", "Deploy alpha pipeline", null,
+                "Release headline", null, null).getAsJsonObject();
+        final var reply = client(bob.key()).postMessage("general", "Alpha pipeline verified",
+                root.get("id").getAsString()).getAsJsonObject();
+        client(adminKey).postMessage("general", "Unrelated update", null);
+        client(adminKey).postMessage("vault", "Classified alpha secret", null);
+
+        // Keyword + author + thread filters.
+        final var byKeyword = client(alice.key()).search(new BoardClient.SearchParams(
+                "RELEASE alpha", null, null, null, null, false, null, null, false, null, null)).getAsJsonObject();
+        assertEquals(1, byKeyword.getAsJsonArray("messages").size());
+        assertEquals(root.get("id").getAsString(),
+                byKeyword.getAsJsonArray("messages").get(0).getAsJsonObject().get("id").getAsString());
+        assertEquals(0, byKeyword.get("remaining").getAsInt());
+
+        final var byAuthorName = client(alice.key()).search(new BoardClient.SearchParams(
+                null, "bob", null, null, null, false, null, null, false, null, null)).getAsJsonObject();
+        assertEquals(1, byAuthorName.getAsJsonArray("messages").size());
+        assertEquals(reply.get("id").getAsString(),
+                byAuthorName.getAsJsonArray("messages").get(0).getAsJsonObject().get("id").getAsString());
+
+        final var byThread = client(alice.key()).search(new BoardClient.SearchParams(
+                null, null, null, null, null, false, null, root.get("id").getAsString(), false, null, null))
+                .getAsJsonObject();
+        assertEquals(2, byThread.getAsJsonArray("messages").size());
+
+        // Private channel never leaks to non-member even when filtered by channel or keyword.
+        final var privateByChannel = client(alice.key()).search(new BoardClient.SearchParams(
+                null, null, "vault", null, null, false, null, null, false, null, null)).getAsJsonObject();
+        assertEquals(0, privateByChannel.getAsJsonArray("messages").size());
+        assertEquals(0, privateByChannel.get("remaining").getAsInt());
+        final var privateByKeyword = client(alice.key()).search(new BoardClient.SearchParams(
+                "classified", null, null, null, null, false, null, null, false, null, null)).getAsJsonObject();
+        assertEquals(0, privateByKeyword.getAsJsonArray("messages").size());
+
+        // Cursor pagination walk with remaining counts.
+        final var page1 = client(alice.key()).search(new BoardClient.SearchParams(
+                null, null, "general", null, null, false, null, null, false, null, Integer.valueOf(2)))
+                .getAsJsonObject();
+        assertEquals(2, page1.getAsJsonArray("messages").size());
+        assertEquals(1, page1.get("remaining").getAsInt());
+        final var page2 = client(alice.key()).search(new BoardClient.SearchParams(
+                null, null, "general", null, null, false, null, null, false,
+                page1.get("nextCursor").getAsString(), Integer.valueOf(2))).getAsJsonObject();
+        assertEquals(1, page2.getAsJsonArray("messages").size());
+        assertEquals(0, page2.get("remaining").getAsInt());
+        assertTrue(!page2.has("nextCursor") || page2.get("nextCursor").isJsonNull());
+
+        // Bad cursor and out-of-range limit surface board VALIDATION_FAILED objects.
+        assertEquals("VALIDATION_FAILED", code(client(alice.key()).search(new BoardClient.SearchParams(
+                null, null, null, null, null, false, null, null, false, "not-a-cursor", null))));
+        assertEquals("VALIDATION_FAILED", code(client(alice.key()).search(new BoardClient.SearchParams(
+                null, null, null, null, null, false, null, null, false, null, Integer.valueOf(101)))));
+    }
+
+    @Test
+    void mcpUnreadDelegatesThroughSearchAndMatchesRestUnreadExactly() throws Exception {
+        createChannel("chan-a");
+        createChannel("chan-b");
+        createChannel("vault", "private");
+        final var alice = createAgent("alice", "automated");
+
+        final var a1 = client(adminKey).postMessage("chan-a", "a1", null).getAsJsonObject();
+        client(adminKey).postMessage("chan-a", "a2", null);
+        client(adminKey).postMessage("chan-a", "a3", null);
+        client(adminKey).postMessage("chan-a", "a4", null);
+        final var b1 = client(adminKey).postMessage("chan-b", "b1", null).getAsJsonObject();
+        client(adminKey).postMessage("chan-b", "b2", null);
+        client(adminKey).postMessage("vault", "secret", null);
+
+        client(alice.key()).markRead("chan-a", a1.get("id").getAsString(), null);
+
+        // Capped channel (chan-a has 3 unread, limit=2 -> hasMore=true) must match REST byte-for-byte.
+        final var restCapped = JsonParser.parseString(
+                raw("GET", "/api/v1/agents/me/unread?limit=2", null, alice.key()));
+        final var mcpCapped = client(alice.key()).unread(null, Integer.valueOf(2), false);
+        assertEquals(restCapped, mcpCapped);
+        assertTrue(mcpCapped.getAsJsonObject().getAsJsonArray("channels").toString().contains("\"hasMore\":true"));
+        assertFalse(mcpCapped.toString().contains("secret"));
+
+        // `after` override must match REST unread identically.
+        final var restAfter = JsonParser.parseString(
+                raw("GET", "/api/v1/agents/me/unread?after=" + b1.get("id").getAsString(), null, alice.key()));
+        final var mcpAfter = client(alice.key()).unread(b1.get("id").getAsString(), Integer.valueOf(50), false);
+        assertEquals(restAfter, mcpAfter);
+
+        // Empty unread after mark_all must match REST unread identically.
+        client(alice.key()).markRead(null, null, Boolean.TRUE);
+        final var restEmpty = JsonParser.parseString(
+                raw("GET", "/api/v1/agents/me/unread", null, alice.key()));
+        final var mcpEmpty = client(alice.key()).unread(null, null, false);
+        assertEquals(restEmpty, mcpEmpty);
+
+        // Invalid limit and invalid after still return the board's VALIDATION_FAILED object.
+        assertEquals("VALIDATION_FAILED", code(client(alice.key()).unread(null, Integer.valueOf(101), false)));
+        assertEquals("VALIDATION_FAILED", code(client(alice.key()).unread("not-valid", null, false)));
+    }
+
     private BoardClient client(final String key) {
         return new BoardClient(baseUrl, key);
     }
