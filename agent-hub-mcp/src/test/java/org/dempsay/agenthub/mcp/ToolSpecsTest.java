@@ -134,6 +134,13 @@ class ToolSpecsTest {
         assertTrue(properties(specNamed("unread")).containsKey("includeArchived"));
         assertTrue(properties(specNamed("mark_read")).containsKey("channel"));
         assertTrue(properties(specNamed("mark_read")).containsKey("all"));
+        assertTrue(properties(specNamed("mark_read")).containsKey("messageIds"));
+        @SuppressWarnings("unchecked")
+        final var messageIds = (Map<String, Object>) properties(specNamed("mark_read")).get("messageIds");
+        assertEquals("array", messageIds.get("type"));
+        assertEquals(Integer.valueOf(1), messageIds.get("minItems"));
+        assertEquals(Integer.valueOf(500), messageIds.get("maxItems"));
+        assertTrue(specNamed("mark_read").description().contains("contiguous"));
         assertTrue(properties(specNamed("set_agent_wake")).containsKey("wakeCooldownSeconds"));
     }
 

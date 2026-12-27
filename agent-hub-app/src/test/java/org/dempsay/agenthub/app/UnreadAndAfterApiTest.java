@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 import com.google.gson.JsonArray;
@@ -168,6 +169,55 @@ class UnreadAndAfterApiTest {
     }
 
     @Test
+    void markReadBatchPartitionsResponseAndValidatesRequestForms() {
+        createChannel("general", "public");
+        createChannel("secret", "private");
+        final var alice = register("alice");
+
+        final var g1 = postMessage("general", "g1", adminKey);
+        pause(5);
+        final var g2 = postMessage("general", "g2", adminKey);
+        pause(5);
+        final var g3 = postMessage("general", "g3", adminKey);
+        final var secretMsg = postMessage("secret", "classified", adminKey);
+        final var missingId = UUID.randomUUID().toString();
+
+        // Unauthenticated batch call is 401.
+        assertEquals(401, post("/api/v1/agents/me/mark_read",
+                "{\"messageIds\":[\"" + g1.id() + "\"]}", null).statusCode());
+
+        // Mixing messageIds with channel, upTo, or all=true is rejected with 422 VALIDATION_FAILED.
+        final var mixed = post("/api/v1/agents/me/mark_read",
+                "{\"channel\":\"general\",\"messageIds\":[\"" + g1.id() + "\"]}", alice.key());
+        assertEquals(422, mixed.statusCode(), mixed.body());
+        assertEquals("VALIDATION_FAILED", json(mixed).get("code").getAsString());
+
+        // Empty messageIds is rejected with 422 VALIDATION_FAILED.
+        final var empty = post("/api/v1/agents/me/mark_read", "{\"messageIds\":[]}", alice.key());
+        assertEquals(422, empty.statusCode(), empty.body());
+        assertEquals("VALIDATION_FAILED", json(empty).get("code").getAsString());
+
+        // Batch happy path: g1 acknowledged, g3 blocked by gap g2, missingId unknown, secretMsg inaccessible.
+        final var response = post("/api/v1/agents/me/mark_read",
+                "{\"messageIds\":[\"" + g1.id() + "\",\"" + g3.id() + "\",\""
+                        + missingId + "\",\"" + secretMsg.id() + "\"]}",
+                alice.key());
+        assertEquals(200, response.statusCode(), response.body());
+        final var body = json(response);
+        assertEquals(List.of("marked", "acknowledged", "stillUnread", "unknown", "inaccessible"),
+                List.copyOf(body.keySet()));
+        assertEquals(1, body.getAsJsonArray("marked").size());
+        assertEquals(g1.id(), body.getAsJsonArray("marked").get(0).getAsJsonObject().get("upTo").getAsString());
+        assertEquals(List.of(g1.id()), stringList(body.getAsJsonArray("acknowledged")));
+        assertEquals(List.of(g3.id()), stringList(body.getAsJsonArray("stillUnread")));
+        assertEquals(List.of(missingId), stringList(body.getAsJsonArray("unknown")));
+        assertEquals(List.of(secretMsg.id()), stringList(body.getAsJsonArray("inaccessible")));
+
+        // Unread still reports g2 and g3 because g2 was unhandled.
+        assertEquals(2, getJson("/api/v1/agents/me/unread", alice.key()).get("totalUnread").getAsInt());
+    }
+
+    @Test
     void readCursorsSurviveServerRestart(@TempDir final Path root) {
         final var savedBase = base;
         final var savedAdmin = adminKey;
@@ -240,16 +290,22 @@ class UnreadAndAfterApiTest {
     }
 
     private HttpResponse<String> post(final String path, final String body, final String key) {
-        final var request = HttpRequest.newBuilder(URI.create(base + path))
+        final var builder = HttpRequest.newBuilder(URI.create(base + path))
                 .timeout(TIMEOUT)
-                .header("Authorization", "Bearer " + key)
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body))
-                .build();
+                .POST(HttpRequest.BodyPublishers.ofString(body));
+        if (key != null) {
+            builder.header("Authorization", "Bearer " + key);
+        }
+        final var request = builder.build();
         final var response = ExceptionalSupplier.of(
                 () -> client.send(request, HttpResponse.BodyHandlers.ofString())).execute();
         assertTrue(response.wasNoError());
         return response.response();
+    }
+
+    private static List<String> stringList(final JsonArray array) {
+        return array.asList().stream().map(element -> element.getAsString()).toList();
     }
 
     private JsonObject getJson(final String path, final String key) {

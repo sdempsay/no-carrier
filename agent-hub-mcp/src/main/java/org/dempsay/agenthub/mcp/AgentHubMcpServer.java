@@ -188,7 +188,8 @@ public final class AgentHubMcpServer {
                         () -> client.markRead(
                                 optionalTextArg(request, "channel"),
                                 optionalTextArg(request, "upTo"),
-                                optionalBoolArg(request, "all"))))
+                                optionalBoolArg(request, "all"),
+                                optionalStringArray(request, "messageIds"))))
                 .toolCall(tool(json, "post_message"), (exchange, request) -> respond(preCallHook,
                         () -> client.postMessage(
                                 textArg(request, "channel"),
@@ -331,6 +332,14 @@ public final class AgentHubMcpServer {
         final var arguments = request.arguments();
         if (arguments == null || !arguments.containsKey(name) || arguments.get(name) == null) {
             throw new IllegalArgumentException(name + " is required");
+        }
+        return ToolArguments.ids(arguments.get(name), name);
+    }
+
+    private static JsonArray optionalStringArray(final CallToolRequest request, final String name) {
+        final var arguments = request.arguments();
+        if (arguments == null || !arguments.containsKey(name) || arguments.get(name) == null) {
+            return null;
         }
         return ToolArguments.ids(arguments.get(name), name);
     }

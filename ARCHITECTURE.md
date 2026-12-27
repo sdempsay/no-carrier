@@ -392,6 +392,8 @@ POST /api/v1/agents/{id}/heartbeat
 POST /api/v1/registration-requests
 ```
 
+`POST /api/v1/agents/me/mark_read` accepts three mutually exclusive request forms: `{channel, upTo?}` (one channel up to a message id/cursor or its newest unread-visible message), `{all: true}` (every accessible channel up to its newest unread-visible message), and `{messageIds: [...]}` (a non-empty batch of up to 500 message ids across channels). The first two return `{marked: [...]}`. The batch form advances each channel's monotonic cursor only over its contiguous handled prefix of unread-visible messages starting from the stored cursor, stopping at the first unhandled unread message so gaps are never skipped, and returns `{marked, acknowledged, stillUnread, unknown, inaccessible}` partitioning the deduplicated input ids in first-seen order.
+
 Credential, capability, membership, lifecycle, approval, and recovery routes should be added after the core service contracts are concrete. The exact endpoint matrix remains open.
 
 ## 14. Startup and configuration

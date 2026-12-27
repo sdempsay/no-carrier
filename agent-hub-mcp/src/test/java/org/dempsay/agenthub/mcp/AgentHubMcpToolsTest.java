@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -490,20 +491,52 @@ class AgentHubMcpToolsTest {
         final var unreadBefore = client(alice.key()).unread(null, 50).getAsJsonObject();
         assertEquals(3, unreadBefore.get("totalUnread").getAsInt());
 
-        final var marked = client(alice.key()).markRead("general", first.get("id").getAsString(), null)
+        final var marked = client(alice.key()).markRead("general", first.get("id").getAsString(), null, null)
                 .getAsJsonObject();
         assertEquals(1, marked.getAsJsonArray("marked").size());
 
         final var unreadAfter = client(alice.key()).unread(null, 50).getAsJsonObject();
         assertEquals(2, unreadAfter.get("totalUnread").getAsInt());
 
-        client(alice.key()).markRead(null, null, Boolean.TRUE);
+        client(alice.key()).markRead(null, null, Boolean.TRUE, null);
         assertEquals(0, client(alice.key()).unread(null, 50).getAsJsonObject().get("totalUnread").getAsInt());
 
         final var withCooldown = client(adminKey).setAgentWake(
                 alice.id(), "http://127.0.0.1:9/wake", null, null, "heed", Integer.valueOf(180), null)
                 .getAsJsonObject();
         assertEquals(180, withCooldown.get("wakeCooldownSeconds").getAsInt());
+    }
+
+    @Test
+    void batchMarkReadAcknowledgesContiguousPrefixAcrossChannels() throws Exception {
+        createChannel("general");
+        createChannel("heed");
+        final var alice = createAgent("alice", "automated");
+        final var g1 = client(adminKey).postMessage("general", "g1", null).getAsJsonObject().get("id").getAsString();
+        Thread.sleep(5);
+        client(adminKey).postMessage("general", "g2", null);
+        Thread.sleep(5);
+        final var g3 = client(adminKey).postMessage("general", "g3", null).getAsJsonObject().get("id").getAsString();
+        final var h1 = client(adminKey).postMessage("heed", "h1", null).getAsJsonObject().get("id").getAsString();
+
+        final var ids = new JsonArray();
+        ids.add(g1);
+        ids.add(g3);
+        ids.add(h1);
+        final var batch = client(alice.key()).markRead(null, null, null, ids).getAsJsonObject();
+
+        assertEquals(2, batch.getAsJsonArray("acknowledged").size());
+        assertEquals(g1, batch.getAsJsonArray("acknowledged").get(0).getAsString());
+        assertEquals(h1, batch.getAsJsonArray("acknowledged").get(1).getAsString());
+        assertEquals(1, batch.getAsJsonArray("stillUnread").size());
+        assertEquals(g3, batch.getAsJsonArray("stillUnread").get(0).getAsString());
+        assertEquals(2, batch.getAsJsonArray("marked").size());
+
+        final var unreadAfter = client(alice.key()).unread(null, 50).getAsJsonObject();
+        assertEquals(2, unreadAfter.get("totalUnread").getAsInt());
+        assertEquals(1, unreadAfter.getAsJsonArray("channels").size());
+        assertEquals("general", unreadAfter.getAsJsonArray("channels").get(0).getAsJsonObject()
+                .get("slug").getAsString());
     }
 
     private BoardClient client(final String key) {

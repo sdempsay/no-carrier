@@ -4,9 +4,11 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -20,6 +22,7 @@ import org.dempsay.agenthub.api.model.ReadCursorDto;
 import org.dempsay.agenthub.api.model.ReadCursorDtoStore;
 import org.dempsay.agenthub.core.port.AuthPrincipal;
 import org.dempsay.agenthub.core.port.AuthorizationPort;
+import org.dempsay.agenthub.core.port.BatchMarkReadResult;
 import org.dempsay.agenthub.core.port.ChannelPort;
 import org.dempsay.agenthub.core.port.MarkedCursor;
 import org.dempsay.agenthub.core.port.ReadCursorPort;
@@ -43,10 +46,13 @@ public final class ReadCursorService implements ReadCursorPort {
     private static final int MAX_LIMIT = 100;
     private static final int WRITE_RETRY_LIMIT = 5;
     private static final String PUBLIC_VISIBILITY = "public";
-    private static final Comparator<AetherPersisted<MessageDto>> NEWEST_FIRST = Comparator
+    private static final Comparator<AetherPersisted<MessageDto>> OLDEST_FIRST = Comparator
             .comparing((AetherPersisted<MessageDto> m) -> m.metadata().createdAt())
-            .thenComparing((AetherPersisted<MessageDto> m) -> m.metadata().id())
-            .reversed();
+            .thenComparing((AetherPersisted<MessageDto> m) -> m.metadata().id());
+    private static final Comparator<AetherPersisted<MessageDto>> NEWEST_FIRST = OLDEST_FIRST.reversed();
+    private static final Comparator<AetherPersisted<ChannelDto>> CHANNEL_BY_SLUG_AND_ID = Comparator
+            .comparing((AetherPersisted<ChannelDto> c) -> c.resource().slug())
+            .thenComparing(c -> c.metadata().id());
 
     private final ReadCursorDtoStore cursors;
     private final IndexedMessageAccess messages;
@@ -226,6 +232,212 @@ public final class ReadCursorService implements ReadCursorPort {
             marked.add(saved.response());
         }
         return ExceptionalResponse.success(List.copyOf(marked));
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Channels are processed in slug then id order. If a cursor upsert fails partway across
+     * channels, failure is returned; earlier channels remain advanced and a retry is safe because
+     * the operation is idempotent.
+     */
+    @Override
+    public ExceptionalResponse<BatchMarkReadResult> markReadBatch(final AuthPrincipal principal,
+            final List<String> messageIds) {
+        if (Objects.isNull(principal) || Objects.isNull(messageIds)
+                || messageIds.isEmpty() || messageIds.size() > MAX_BATCH_MESSAGE_IDS) {
+            return ExceptionalResponse.failure();
+        }
+        final var normalized = normalizeBatchIds(messageIds);
+        if (Objects.isNull(normalized)) {
+            return ExceptionalResponse.failure();
+        }
+
+        final var accessible = accessibleChannels(principal);
+        if (accessible.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        final var accessibleById = new HashMap<String, AetherPersisted<ChannelDto>>();
+        for (final var channel : accessible.response()) {
+            accessibleById.put(channel.metadata().id(), channel);
+        }
+
+        final var agentId = principal.agentId().toString();
+        final var storedCursors = loadAgentCursors(agentId);
+        if (storedCursors.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+
+        final var outcomes = new HashMap<String, BatchOutcome>();
+        final var visibleByChannel = new HashMap<String, List<AetherPersisted<MessageDto>>>();
+        classifyBatchInputs(normalized, accessibleById, outcomes, visibleByChannel);
+
+        final var channelsToProcess = new ArrayList<AetherPersisted<ChannelDto>>();
+        for (final var channelId : visibleByChannel.keySet()) {
+            channelsToProcess.add(accessibleById.get(channelId));
+        }
+        channelsToProcess.sort(CHANNEL_BY_SLUG_AND_ID);
+
+        final var marked = new ArrayList<MarkedCursor>();
+        for (final var channel : channelsToProcess) {
+            final var channelId = channel.metadata().id();
+            final var processed = processChannelBatch(
+                    agentId, channel, visibleByChannel.get(channelId),
+                    storedCursors.response().get(channelId), outcomes);
+            if (processed.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            processed.response().ifPresent(marked::add);
+        }
+
+        return ExceptionalResponse.success(buildBatchResult(normalized.ordered(), outcomes, marked));
+    }
+
+    private static NormalizedBatchIds normalizeBatchIds(final List<String> messageIds) {
+        final var ordered = new LinkedHashSet<String>();
+        final var validUuids = new HashSet<String>();
+        for (final var raw : messageIds) {
+            if (Objects.isNull(raw) || raw.isBlank()) {
+                return null;
+            }
+            final var trimmed = raw.trim();
+            final var parsed = ExceptionalSupplier.of(() -> UUID.fromString(trimmed)).execute();
+            if (parsed.wasNoError()) {
+                final var canonical = parsed.response().toString();
+                ordered.add(canonical);
+                validUuids.add(canonical);
+            } else {
+                ordered.add(trimmed);
+            }
+        }
+        return new NormalizedBatchIds(List.copyOf(ordered), validUuids);
+    }
+
+    private void classifyBatchInputs(
+            final NormalizedBatchIds normalized,
+            final Map<String, AetherPersisted<ChannelDto>> accessibleById,
+            final Map<String, BatchOutcome> outcomes,
+            final Map<String, List<AetherPersisted<MessageDto>>> visibleByChannel) {
+        for (final var id : normalized.ordered()) {
+            if (!normalized.validUuids().contains(id)) {
+                outcomes.put(id, BatchOutcome.UNKNOWN);
+                continue;
+            }
+            final var read = messages.read(id);
+            if (read.wasError()) {
+                outcomes.put(id, BatchOutcome.UNKNOWN);
+                continue;
+            }
+            final var persisted = read.response();
+            final var channelId = persisted.resource().channelId();
+            if (!accessibleById.containsKey(channelId)) {
+                outcomes.put(id, BatchOutcome.INACCESSIBLE);
+                continue;
+            }
+            if (hiddenFromUnread(persisted.resource(), false)) {
+                outcomes.put(id, BatchOutcome.ACKNOWLEDGED);
+                continue;
+            }
+            visibleByChannel.computeIfAbsent(channelId, key -> new ArrayList<>()).add(persisted);
+        }
+    }
+
+    private ExceptionalResponse<Optional<MarkedCursor>> processChannelBatch(
+            final String agentId,
+            final AetherPersisted<ChannelDto> channel,
+            final List<AetherPersisted<MessageDto>> batchVisible,
+            final MessageCursor priorCursor,
+            final Map<String, BatchOutcome> outcomes) {
+        final var channelId = channel.metadata().id();
+        final var loaded = messages.load(channelId, false);
+        if (loaded.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        final var visibleMessages = new ArrayList<>(loaded.response());
+        visibleMessages.removeIf(message -> hiddenFromUnread(message.resource(), false));
+        visibleMessages.sort(OLDEST_FIRST);
+
+        final var batchIds = new HashSet<String>();
+        for (final var item : batchVisible) {
+            batchIds.add(item.metadata().id());
+        }
+
+        final var advancedTo = findContiguousPrefixEnd(visibleMessages, priorCursor, batchIds);
+        final MessageCursor resultingCursor;
+        final MarkedCursor markedCursor;
+        if (Objects.nonNull(advancedTo)) {
+            final var saved = upsertCursor(agentId, channelId, channel.resource().slug(), advancedTo);
+            if (saved.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            markedCursor = saved.response();
+            final var decoded = ExceptionalSupplier.of(() -> MessageCursor.decode(markedCursor.cursor())).execute();
+            resultingCursor = decoded.wasNoError() ? decoded.response() : advancedTo;
+        } else {
+            resultingCursor = priorCursor;
+            markedCursor = Objects.isNull(priorCursor)
+                    ? null
+                    : new MarkedCursor(channelId, channel.resource().slug(), priorCursor.id(), priorCursor.encode());
+        }
+
+        boolean hasAcknowledgedVisible = false;
+        for (final var item : batchVisible) {
+            final var msgCursor = MessageCursor.of(item.metadata().createdAt(), item.metadata().id());
+            if (Objects.nonNull(resultingCursor) && !msgCursor.isNewerThan(resultingCursor)) {
+                outcomes.put(item.metadata().id(), BatchOutcome.ACKNOWLEDGED);
+                hasAcknowledgedVisible = true;
+            } else {
+                outcomes.put(item.metadata().id(), BatchOutcome.STILL_UNREAD);
+            }
+        }
+        if (hasAcknowledgedVisible && Objects.nonNull(markedCursor)) {
+            return ExceptionalResponse.success(Optional.of(markedCursor));
+        }
+        return ExceptionalResponse.success(Optional.empty());
+    }
+
+    private static MessageCursor findContiguousPrefixEnd(
+            final List<AetherPersisted<MessageDto>> visibleMessages,
+            final MessageCursor priorCursor,
+            final Set<String> batchIds) {
+        MessageCursor advancedTo = null;
+        for (final var msg : visibleMessages) {
+            final var msgCursor = MessageCursor.of(msg.metadata().createdAt(), msg.metadata().id());
+            if (Objects.nonNull(priorCursor) && !msgCursor.isNewerThan(priorCursor)) {
+                continue;
+            }
+            if (batchIds.contains(msg.metadata().id())) {
+                advancedTo = msgCursor;
+            } else {
+                break;
+            }
+        }
+        return advancedTo;
+    }
+
+    private static BatchMarkReadResult buildBatchResult(
+            final List<String> orderedIds,
+            final Map<String, BatchOutcome> outcomes,
+            final List<MarkedCursor> marked) {
+        final var acknowledged = new ArrayList<String>();
+        final var stillUnread = new ArrayList<String>();
+        final var unknown = new ArrayList<String>();
+        final var inaccessible = new ArrayList<String>();
+        for (final var id : orderedIds) {
+            switch (outcomes.get(id)) {
+                case ACKNOWLEDGED -> acknowledged.add(id);
+                case STILL_UNREAD -> stillUnread.add(id);
+                case UNKNOWN -> unknown.add(id);
+                case INACCESSIBLE -> inaccessible.add(id);
+                default -> throw new IllegalStateException("Unclassified batch id: " + id);
+            }
+        }
+        return new BatchMarkReadResult(
+                List.copyOf(marked),
+                List.copyOf(acknowledged),
+                List.copyOf(stillUnread),
+                List.copyOf(unknown),
+                List.copyOf(inaccessible));
     }
 
     private ExceptionalResponse<List<AetherPersisted<ChannelDto>>> accessibleChannels(final AuthPrincipal principal) {
@@ -461,5 +673,15 @@ public final class ReadCursorService implements ReadCursorPort {
         private static ResolvedMark of(final MessageCursor cursor) {
             return new ResolvedMark(cursor, false);
         }
+    }
+
+    private enum BatchOutcome {
+        ACKNOWLEDGED,
+        STILL_UNREAD,
+        UNKNOWN,
+        INACCESSIBLE
+    }
+
+    private record NormalizedBatchIds(List<String> ordered, Set<String> validUuids) {
     }
 }

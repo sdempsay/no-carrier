@@ -47,7 +47,7 @@ class ToolsListDeterminismTest {
         final var limit = (Map<String, Object>) properties.get("limit");
         assertEquals(List.of("type", "minimum", "maximum", "description"), List.copyOf(limit.keySet()),
                 "nested schema keys must keep declaration order across JVM starts");
-        assertEquals(List.of("channel", "upTo", "all"),
+        assertEquals(List.of("channel", "upTo", "all", "messageIds"),
                 List.copyOf(properties(specNamed("mark_read")).keySet()),
                 "mark_read properties must keep declaration order across JVM starts");
     }

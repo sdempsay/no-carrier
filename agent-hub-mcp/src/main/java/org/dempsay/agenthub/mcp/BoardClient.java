@@ -249,16 +249,19 @@ final class BoardClient {
     }
 
     /**
-     * Explicitly advances the calling agent's read cursor for one channel or all accessible channels.
+     * Explicitly advances the calling agent's read cursor for one channel, all accessible channels,
+     * or a batch of handled message ids across channels.
      *
-     * @param channel channel slug or id, or null when {@code all} is true
+     * @param channel channel slug or id, or null when {@code all} is true or {@code messageIds} is set
      * @param upTo optional message id or opaque cursor; omit to mark up to the newest message
-     * @param all when true and {@code channel} is omitted, marks all accessible channels read
-     * @return marked cursor list, or the board's error object
+     * @param all when true and {@code channel} and {@code messageIds} are omitted, marks all accessible channels read
+     * @param messageIds optional batch of message ids to acknowledge across channels, or null when absent
+     * @return marked cursor list or batch partition response, or the board's error object
      * @throws IOException if the board is unreachable or answers unintelligibly
      * @since 1.0.0
      */
-    JsonElement markRead(final String channel, final String upTo, final Boolean all) throws IOException {
+    JsonElement markRead(final String channel, final String upTo, final Boolean all, final JsonArray messageIds)
+            throws IOException {
         final var request = new JsonObject();
         if (channel != null && !channel.isBlank()) {
             request.addProperty("channel", channel);
@@ -268,6 +271,9 @@ final class BoardClient {
         }
         if (all != null) {
             request.addProperty("all", all);
+        }
+        if (messageIds != null) {
+            request.add("messageIds", messageIds);
         }
         return post("/api/v1/agents/me/mark_read", request);
     }

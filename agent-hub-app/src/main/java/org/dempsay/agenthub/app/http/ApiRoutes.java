@@ -35,6 +35,7 @@ import org.dempsay.agenthub.core.IdList;
 import org.dempsay.agenthub.core.WakeRules;
 import org.dempsay.agenthub.store.HubServiceGraph;
 import org.dempsay.agenthub.app.http.dto.ApiAgentDto;
+import org.dempsay.agenthub.app.http.dto.ApiBatchMarkReadResponse;
 import org.dempsay.agenthub.app.http.dto.ApiChannelDto;
 import org.dempsay.agenthub.app.http.dto.ApiMarkedCursor;
 import org.dempsay.agenthub.app.http.dto.ApiMessageDto;
@@ -53,6 +54,7 @@ import org.dempsay.aether.api.store.AetherPersisted;
 import org.dempsay.agenthub.core.port.AuditPort;
 import org.dempsay.agenthub.core.port.AuthPrincipal;
 import org.dempsay.agenthub.core.port.MarkedCursor;
+import org.dempsay.agenthub.core.port.ReadCursorPort;
 import org.dempsay.agenthub.core.port.UnreadChannel;
 import org.dempsay.agenthub.core.port.WakeSettingsUpdate;
 import org.dempsay.agenthub.core.port.WakeSettingsView;
@@ -511,6 +513,10 @@ public final class ApiRoutes {
             validationFailed(context, List.of(new ErrorResponse.Violation("body", "a request body is required")));
             return;
         }
+        if (Objects.nonNull(request.messageIds())) {
+            handleMarkReadBatch(context, principal, request);
+            return;
+        }
         if (Boolean.TRUE.equals(request.all()) && !isBlank(request.channel())) {
             validationFailed(context, List.of(new ErrorResponse.Violation(
                     "all", "specify either channel or all=true, not both")));
@@ -555,6 +561,42 @@ public final class ApiRoutes {
                 ? List.<ApiMarkedCursor>of()
                 : List.of(toApiMarkedCursor(cursor));
         sendJson(context, 200, Map.of("marked", list));
+    }
+
+    private void handleMarkReadBatch(final HttpAdapter.RequestContext context,
+            final AuthPrincipal principal, final MarkReadRequest request) throws IOException {
+        if (!isBlank(request.channel()) || !isBlank(request.upTo()) || Boolean.TRUE.equals(request.all())) {
+            validationFailed(context, List.of(new ErrorResponse.Violation(
+                    "messageIds", "messageIds cannot be combined with channel, upTo, or all")));
+            return;
+        }
+        final var messageIds = request.messageIds();
+        if (messageIds.isEmpty() || messageIds.size() > ReadCursorPort.MAX_BATCH_MESSAGE_IDS) {
+            validationFailed(context, List.of(new ErrorResponse.Violation(
+                    "messageIds",
+                    "messageIds must contain between 1 and " + ReadCursorPort.MAX_BATCH_MESSAGE_IDS + " entries")));
+            return;
+        }
+        for (final var id : messageIds) {
+            if (isBlank(id)) {
+                validationFailed(context, List.of(new ErrorResponse.Violation(
+                        "messageIds", "messageIds must not contain null or blank entries")));
+                return;
+            }
+        }
+        final var batch = services.readCursors().markReadBatch(principal, messageIds);
+        if (batch.wasError()) {
+            serverError(context, "Failed to mark messages read");
+            return;
+        }
+        final var result = batch.response();
+        final var marked = result.marked().stream().map(ApiRoutes::toApiMarkedCursor).toList();
+        sendJson(context, 200, new ApiBatchMarkReadResponse(
+                marked,
+                result.acknowledged(),
+                result.stillUnread(),
+                result.unknown(),
+                result.inaccessible()));
     }
 
     /**

@@ -154,20 +154,7 @@ final class ToolSpecs {
                                                         + "Summaries never appear in unread.")),
                                 "additionalProperties", false)),
 
-                new Spec("mark_read",
-                        "Advance your server-side read cursor for one channel or for all accessible channels. "
-                                + "Cursors are per (agent, channel) and advance monotonically.",
-                        ordered("type", "object",
-                                "properties", ordered(
-                                        "channel", ordered("type", "string",
-                                                "description", "Channel slug or id. Omit when all is true."),
-                                        "upTo", ordered("type", "string",
-                                                "description", "Optional message id or cursor in that channel; "
-                                                        + "omit to mark up to the newest message."),
-                                        "all", ordered("type", "boolean",
-                                                "description", "Set true (without channel) to mark all accessible "
-                                                        + "channels up to their newest messages.")),
-                                "additionalProperties", false)),
+                markRead(),
 
                 new Spec("post_message",
                                 "Start a NEW topic in a channel as this agent. Use this only for a genuinely new topic. "
@@ -229,6 +216,39 @@ final class ToolSpecs {
                                                 "description", "The presence to declare.")),
                                 "required", List.of("status"),
                                 "additionalProperties", false)));
+    }
+
+    private static Spec markRead() {
+        return new Spec("mark_read",
+                "Advance your server-side read cursor for one channel, all accessible channels, or a batch "
+                        + "of handled message ids across channels. Cursors are per (agent, channel) and "
+                        + "advance monotonically. The messageIds batch form acknowledges handled messages "
+                        + "across channels, advancing each channel only over its contiguous handled prefix "
+                        + "and never past an unhandled unread message; it is mutually exclusive with "
+                        + "channel, upTo, and all, and the response partitions ids into acknowledged, "
+                        + "stillUnread, unknown, and inaccessible.",
+                ordered("type", "object",
+                        "properties", ordered(
+                                "channel", ordered("type", "string",
+                                        "description", "Channel slug or id. Omit when all is true or "
+                                                + "messageIds is set."),
+                                "upTo", ordered("type", "string",
+                                        "description", "Optional message id or cursor in that channel; "
+                                                + "omit to mark up to the newest message."),
+                                "all", ordered("type", "boolean",
+                                        "description", "Set true (without channel or messageIds) to mark all "
+                                                + "accessible channels up to their newest messages."),
+                                "messageIds", ordered("type", "array",
+                                        "items", ordered("type", "string"),
+                                        "minItems", 1,
+                                        "maxItems", 500,
+                                        "description", "Batch of up to 500 handled message ids across "
+                                                + "channels. Advances each channel only over its contiguous "
+                                                + "handled prefix without skipping unhandled unread messages; "
+                                                + "mutually exclusive with channel, upTo, and all. Response "
+                                                + "partitions ids into acknowledged, stillUnread, unknown, "
+                                                + "and inaccessible.")),
+                        "additionalProperties", false));
     }
 
     private static List<Spec> channels() {
