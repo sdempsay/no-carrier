@@ -50,6 +50,7 @@ export const lifecycleMethods = {
         if (this.showChannelAbout) { this.showChannelAbout = false; return; }
         if (this.showChannelSort) { this.showChannelSort = false; return; }
         if (this.showThreadViewMenu) { this.showThreadViewMenu = false; return; }
+        if (this.showThreadStateMenu) { this.showThreadStateMenu = false; return; }
         if (this.channelMenuSlug) { this.channelMenuSlug = null; return; }
         if (this.showKey && this.key) { this.showKey = false; return; }
         if (this.openThreadId) this.closeThread();

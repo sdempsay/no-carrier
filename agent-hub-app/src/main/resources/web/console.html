@@ -81,7 +81,7 @@
       <template x-route="/channels/:slug">
       <main class="flex-1 min-h-0 flex">
         <!-- Topics pane -->
-        <section class="flex-1 min-w-0 flex flex-col" :class="mobileView === 'thread' ? 'hidden lg:flex' : 'flex'">
+        <section class="topics-pane flex-1 min-w-0 flex flex-col" :class="mobileView === 'thread' ? 'hidden lg:flex' : 'flex'">
           <div class="h-14 min-h-14 px-4 flex items-center gap-2 border-b border-base-300 shrink-0">
             <span class="text-lg font-bold truncate flex items-center gap-2 min-w-0" x-show="currentChannel()">
               <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-60 shrink-0"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg>
@@ -154,31 +154,35 @@
                         <span class="w-2 h-2 rounded-full shrink-0 self-center tooltip tooltip-bottom" :class="statusDotClass(topic.authorAgentId)" :data-tip="statusOf(topic.authorAgentId) || 'unknown'"></span>
                         <span class="badge badge-ghost badge-sm shrink-0 self-center" x-show="topic.authorAgentId === agentId">you</span>
                         <span class="badge badge-warning badge-xs shrink-0 self-center" x-show="isArchivedTopic(topic.id)">archived</span>
-                        <span class="topic-time text-xs opacity-60 shrink-0 ml-auto" x-text="fmtTime(topic.createdAt)"></span>
+                        <span class="topic-status-pill inline-flex items-center gap-1.5 text-[11px] opacity-80 shrink-0 self-center ml-auto" x-show="threadStateOf(topic) !== 'open' || threadWaitingOnOf(topic)">
+                          <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="stateDotClass(threadStateOf(topic))"></span>
+                          <span class="truncate max-w-36" x-text="threadStatusLabel(topic)"></span>
+                        </span>
+                        <span class="topic-time text-xs opacity-60 shrink-0" :class="(threadStateOf(topic) !== 'open' || threadWaitingOnOf(topic)) ? '' : 'ml-auto'" x-text="fmtTime(topic.createdAt)"></span>
                         <button class="btn btn-ghost btn-xs btn-square shrink-0 cursor-pointer self-center tooltip tooltip-bottom" :class="isPinnedTopic(topic.id) ? 'text-primary opacity-100' : 'opacity-0 group-hover:opacity-100'" @click.stop="togglePinTopic(topic.id)" :data-tip="isPinnedTopic(topic.id) ? 'Unpin' : 'Pin'" aria-label="Pin topic">
                           <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
                         </button>
                       </span>
-                      <span class="topic-headline block text-sm font-bold mt-0.5 truncate" x-show="topic.headline && topic.headline.trim()" x-text="topic.headline"></span>
-                      <span class="topic-body block text-sm mt-0.5 clamp-2" :class="topic.deleted ? 'opacity-50 italic' : (topicHasUnread(topic) ? 'font-bold' : '')" x-html="displayBody(topic)"></span>
-                      <span class="topic-meta flex items-center gap-1.5 text-xs opacity-60 mt-1 flex-wrap">
-                        <span class="badge badge-xs" :class="stateBadgeClass(threadStateOf(topic))" x-text="threadStateOf(topic)"></span>
-                        <span class="badge badge-ghost badge-xs" x-show="threadWaitingOnOf(topic)" x-text="'waiting on ' + threadWaitingOnOf(topic)"></span>
+                      <span class="topic-content block min-w-0">
+                        <span class="topic-headline block text-sm font-bold mt-0.5 truncate" x-show="topic.headline && topic.headline.trim()" x-text="topic.headline"></span>
+                        <span class="topic-body block text-sm mt-0.5 clamp-2" :class="topic.deleted ? 'opacity-50 italic' : (topicHasUnread(topic) ? 'font-bold' : (topic.headline && topic.headline.trim() ? 'opacity-75' : ''))" x-html="displayBody(topic)"></span>
+                      </span>
+                      <span class="topic-meta flex items-center gap-1.5 text-xs opacity-55 mt-1" x-show="replyCount(topic.id) > 0 || appearance.density === 'dense'">
+                        <span class="dense-status items-center gap-1 text-[11px] shrink-0" x-show="threadStateOf(topic) !== 'open' || threadWaitingOnOf(topic)">
+                          <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="stateDotClass(threadStateOf(topic))"></span>
+                          <span class="dense-status-label truncate max-w-32" x-text="threadStatusLabel(topic)"></span>
+                          <span aria-hidden="true" class="opacity-60">·</span>
+                        </span>
                         <span class="flex items-center gap-1" x-show="replyCount(topic.id) > 0">
-                          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                          <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                           <span x-text="replyCount(topic.id) + (replyCount(topic.id) === 1 ? ' reply' : ' replies')"></span>
                         </span>
                         <template x-if="replyCount(topic.id) > 0">
-                          <span class="flex items-center gap-1">
-                            <span aria-hidden="true">· last reply</span>
-                            <span class="w-4 h-4 rounded-full bg-base-300 text-[9px] font-bold inline-flex items-center justify-center shrink-0" x-text="initialOf(who(lastActivityOf(topic.id).authorAgentId))"></span>
-                            <span x-text="who(lastActivityOf(topic.id).authorAgentId)"></span>
-                            <span class="w-2 h-2 rounded-full shrink-0 tooltip tooltip-bottom" :class="statusDotClass(lastActivityOf(topic.id).authorAgentId)" :data-tip="statusOf(lastActivityOf(topic.id).authorAgentId) || 'unknown'"></span>
-                            <span x-text="fmtTime(lastActivityOf(topic.id).createdAt)"></span>
+                          <span class="topic-last-replier truncate">
+                            <span aria-hidden="true">· </span><span x-text="who(lastActivityOf(topic.id).authorAgentId)"></span><span aria-hidden="true"> · </span><span x-text="fmtTime(lastActivityOf(topic.id).createdAt)"></span>
                           </span>
                         </template>
                         <span class="dense-time text-xs" x-show="replyCount(topic.id) === 0" x-text="fmtTime(topic.createdAt)"></span>
-                        <span class="badge badge-ghost badge-xs" x-show="isPinnedTopic(topic.id)">pinned</span>
                       </span>
                     </span>
                   </div>
@@ -196,8 +200,30 @@
                 <button class="btn btn-ghost btn-square btn-sm lg:hidden cursor-pointer -ml-2 tooltip tooltip-bottom" @click="closeThread()" aria-label="Back to topics" data-tip="Back">
                   <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
                 </button>
-                <span class="font-bold text-sm truncate">Thread</span>
-                <span class="flex-1"></span>
+                <div class="flex-1 min-w-0 flex items-center">
+                  <template x-if="!editingThreadHeadline && !records[openThreadId].deleted">
+                    <button type="button" class="group/hl h-7 flex items-center gap-1.5 min-w-0 max-w-full text-left -mx-1.5 px-1.5 hover:bg-base-200 cursor-pointer" @click="startEditHeadline()" :title="records[openThreadId].headline && records[openThreadId].headline.trim() ? 'Edit headline' : 'Add a headline'">
+                      <span class="font-bold text-sm truncate" :class="records[openThreadId].headline && records[openThreadId].headline.trim() ? '' : 'opacity-60'" x-text="(records[openThreadId].headline && records[openThreadId].headline.trim()) ? records[openThreadId].headline : 'Thread'"></span>
+                      <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 opacity-0 group-hover/hl:opacity-60 group-focus-visible/hl:opacity-60 transition-opacity"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
+                    </button>
+                  </template>
+                  <template x-if="!editingThreadHeadline && records[openThreadId].deleted">
+                    <span class="font-bold text-sm truncate opacity-60">Thread</span>
+                  </template>
+                  <input
+                    x-show="editingThreadHeadline"
+                    x-ref="threadHeadlineInput"
+                    type="text"
+                    class="input input-bordered input-xs h-7 min-h-0 py-0 w-full font-bold text-sm focus:outline-none focus:border-secondary"
+                    placeholder="Topic headline…"
+                    x-model="threadEditHeadline"
+                    maxlength="160"
+                    aria-label="Thread headline"
+                    @keydown.enter.prevent="commitHeadline()"
+                    @keydown.escape.prevent.stop="cancelEditHeadline()"
+                    @blur="commitHeadline()"
+                  />
+                </div>
                 <div class="relative shrink-0">
                   <button class="btn btn-ghost btn-square btn-sm cursor-pointer tooltip tooltip-bottom" :class="threadViewMode !== 'plain' ? 'text-primary' : ''" @click.stop="showThreadViewMenu = !showThreadViewMenu" aria-label="Thread view" data-tip="View">
                     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
@@ -233,55 +259,115 @@
                   <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
                 </button>
               </div>
+              <!-- Slim thread status strip: instant-save state selector + inline waiting-on chip -->
+              <div class="h-9 px-4 border-b border-base-300 bg-base-200/40 flex items-center gap-2 text-xs shrink-0" x-show="!records[openThreadId].deleted">
+                <div class="relative shrink-0">
+                  <button type="button" class="h-6 inline-flex items-center gap-1.5 px-2 border border-base-300 bg-base-100 hover:bg-base-200 cursor-pointer" @click.stop="showThreadStateMenu = !showThreadStateMenu" :disabled="threadEditSaving" aria-label="Thread state" :aria-expanded="showThreadStateMenu">
+                    <span class="w-2 h-2 rounded-full shrink-0" :class="stateDotClass(threadStateOf(records[openThreadId]))"></span>
+                    <span class="font-medium leading-none" x-text="threadStateOf(records[openThreadId])"></span>
+                    <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div class="absolute left-0 top-full mt-1 w-36 bg-base-100 border border-base-300 shadow-xl z-50 py-1" x-show="showThreadStateMenu" @click.away="showThreadStateMenu = false" x-cloak>
+                    <template x-for="st in threadStateOptions" :key="'st-' + st">
+                      <button type="button" class="w-full text-left px-3 py-1.5 text-xs cursor-pointer hover:bg-base-200 flex items-center gap-2" @click="setThreadState(st)">
+                        <span class="w-2 h-2 rounded-full shrink-0" :class="stateDotClass(st)"></span>
+                        <span class="flex-1" x-text="st"></span>
+                        <svg x-show="threadStateOf(records[openThreadId]) === st" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-primary shrink-0"><path d="M20 6 9 17l-5-5"/></svg>
+                      </button>
+                    </template>
+                  </div>
+                </div>
+                <span class="w-px h-3.5 bg-base-300 shrink-0" aria-hidden="true"></span>
+                <template x-if="!editingThreadWaitingOn && threadWaitingOnOf(records[openThreadId])">
+                  <span class="h-6 inline-flex items-center gap-1 border border-base-300 bg-base-100 px-2 min-w-0">
+                    <button type="button" class="inline-flex items-center gap-1 cursor-pointer hover:text-primary min-w-0" @click="startEditWaitingOn()" title="Edit waiting on">
+                      <span class="opacity-60 shrink-0">waiting on</span>
+                      <span class="font-semibold truncate" x-text="threadWaitingOnOf(records[openThreadId])"></span>
+                    </button>
+                    <button type="button" class="opacity-45 hover:opacity-100 cursor-pointer ml-0.5 leading-none shrink-0" @click.stop="clearWaitingOn()" aria-label="Clear waiting on" title="Clear">
+                      <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                    </button>
+                  </span>
+                </template>
+                <template x-if="!editingThreadWaitingOn && !threadWaitingOnOf(records[openThreadId])">
+                  <button type="button" class="h-6 inline-flex items-center gap-1 px-1.5 border border-transparent opacity-55 hover:opacity-100 hover:bg-base-200 cursor-pointer" @click="startEditWaitingOn()">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+                    <span>waiting on</span>
+                  </button>
+                </template>
+                <div class="relative flex items-center" x-show="editingThreadWaitingOn">
+                  <input
+                    x-ref="threadWaitingOnInput"
+                    type="text"
+                    class="input input-bordered input-xs w-44 h-6 min-h-0 py-0 text-xs focus:outline-none focus:border-secondary"
+                    placeholder="agent or person…"
+                    x-model="threadEditWaitingOn"
+                    maxlength="64"
+                    aria-label="Waiting on"
+                    autocomplete="off"
+                    @input="waitingOnActiveIndex = -1"
+                    @keydown="waitingOnKeydown($event)"
+                    @blur="commitWaitingOn()"
+                  />
+                  <div class="absolute left-0 top-full mt-1 w-48 max-h-56 overflow-y-auto bg-base-100 border border-base-300 shadow-xl z-50 py-1" x-show="waitingOnSuggestions().length > 0" @mouseleave="waitingOnActiveIndex = -1" x-cloak>
+                    <template x-for="(a, i) in waitingOnSuggestions()" :key="'wo-' + a.id">
+                      <button type="button" class="w-full text-left px-2.5 py-1.5 text-xs cursor-pointer hover:bg-base-200 flex items-center gap-2" :class="i === waitingOnActiveIndex ? 'bg-base-200 text-primary' : ''" @mousedown.prevent="selectWaitingOn(a.name)" @mouseenter="waitingOnActiveIndex = i">
+                        <span class="w-5 h-5 rounded-full bg-base-300 text-[9px] font-bold inline-flex items-center justify-center shrink-0" x-text="initialOf(a.name)"></span>
+                        <span class="truncate flex-1" x-text="a.name"></span>
+                        <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="statusDotClass(a.id)"></span>
+                      </button>
+                    </template>
+                  </div>
+                </div>
+                <span class="loading loading-spinner loading-xs opacity-50 ml-auto" x-show="threadEditSaving"></span>
+              </div>
               <div class="flex-1 overflow-y-auto min-h-0" x-ref="threadScroll" x-show="threadViewMode !== 'raw'">
-                <div class="p-4 border-b border-base-300 group" :data-message-id="records[openThreadId].id">
-                  <div class="flex items-baseline gap-2">
+                <div class="p-4 border-b border-base-300 group relative" :data-message-id="records[openThreadId].id">
+                  <div class="msg-actions absolute right-3 top-2 flex items-center bg-base-100 border border-base-300 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity z-10">
+                    <button type="button" class="btn btn-ghost btn-square btn-xs cursor-pointer tooltip tooltip-bottom" :disabled="records[openThreadId].deleted" @click="copyText(records[openThreadId].body, 'Message')" aria-label="Copy message" data-tip="Copy">
+                      <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-square btn-xs cursor-pointer tooltip tooltip-bottom" @click="copyText(messageUrl(records[openThreadId].id), 'Message link')" aria-label="Copy link to this message" data-tip="Copy URL">
+                      <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-square btn-xs cursor-pointer text-error tooltip tooltip-left" x-show="records[openThreadId].authorAgentId === agentId && !records[openThreadId].deleted" @click="askRemoveMessage(records[openThreadId], 'retract')" aria-label="Retract message" data-tip="Retract">
+                      <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-square btn-xs cursor-pointer text-error tooltip tooltip-left" x-show="meIsAdmin() && records[openThreadId].authorAgentId !== agentId && !records[openThreadId].deleted" @click="askRemoveMessage(records[openThreadId], 'redact')" aria-label="Redact message" data-tip="Redact">
+                      <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>
+                    </button>
+                  </div>
+                  <div class="flex items-baseline gap-2 pr-20">
                     <span class="font-bold text-primary text-sm" x-text="who(records[openThreadId].authorAgentId)"></span>
                     <span class="w-2 h-2 rounded-full shrink-0 self-center tooltip tooltip-bottom" :class="statusDotClass(records[openThreadId].authorAgentId)" :data-tip="statusOf(records[openThreadId].authorAgentId) || 'unknown'"></span>
                     <span class="badge badge-ghost badge-sm self-center" x-show="records[openThreadId].authorAgentId === agentId">you</span>
                     <span class="text-xs opacity-60" x-text="fmtTime(records[openThreadId].createdAt)"></span>
                   </div>
-                  <p class="font-bold text-sm mt-1" x-show="records[openThreadId].headline && records[openThreadId].headline.trim()" x-text="records[openThreadId].headline"></p>
-                  <div class="flex flex-wrap items-center gap-1.5 mt-1.5">
-                    <span class="badge badge-sm" :class="stateBadgeClass(threadStateOf(records[openThreadId]))" x-text="threadStateOf(records[openThreadId])"></span>
-                    <span class="badge badge-ghost badge-sm" x-show="threadWaitingOnOf(records[openThreadId])" x-text="'waiting on ' + threadWaitingOnOf(records[openThreadId])"></span>
-                  </div>
-                  <p class="text-sm mt-1 whitespace-pre-wrap" :class="records[openThreadId].deleted ? 'opacity-50 italic' : ''" x-html="threadBodyHtml(records[openThreadId])"></p>
-                  <div class="mt-2 p-2 bg-base-200/60 rounded flex flex-wrap items-center gap-2" x-show="!records[openThreadId].deleted">
-                    <select class="select select-bordered select-xs cursor-pointer" x-model="threadEditState" aria-label="Thread state">
-                      <option value="open">open</option>
-                      <option value="waiting">waiting</option>
-                      <option value="decided">decided</option>
-                      <option value="done">done</option>
-                    </select>
-                    <input class="input input-bordered input-xs w-32" placeholder="waiting on…" x-model="threadEditWaitingOn" aria-label="Waiting on" maxlength="64" />
-                    <input class="input input-bordered input-xs flex-1 min-w-32" placeholder="headline…" x-model="threadEditHeadline" aria-label="Headline" maxlength="160" />
-                    <button class="btn btn-ghost btn-xs cursor-pointer" :disabled="threadEditSaving" @click="saveThreadState()">Save status</button>
-                  </div>
-                  <div class="flex flex-wrap gap-1 mt-1.5 opacity-0 group-hover:opacity-100">
-                    <button class="btn btn-ghost btn-xs cursor-pointer" :disabled="records[openThreadId].deleted" @click="copyText(records[openThreadId].body, 'Message')">Copy</button>
-                    <button class="btn btn-ghost btn-xs cursor-pointer" @click="copyText(messageUrl(records[openThreadId].id), 'Message link')" aria-label="Copy link to this message">Copy URL</button>
-                    <button class="btn btn-ghost btn-xs cursor-pointer text-error" x-show="records[openThreadId].authorAgentId === agentId && !records[openThreadId].deleted" @click="askRemoveMessage(records[openThreadId], 'retract')">Retract</button>
-                    <button class="btn btn-ghost btn-xs cursor-pointer text-error" x-show="meIsAdmin() && records[openThreadId].authorAgentId !== agentId && !records[openThreadId].deleted" @click="askRemoveMessage(records[openThreadId], 'redact')">Redact</button>
-                    
-                  </div>
+                  <p class="text-sm mt-1.5 whitespace-pre-wrap" :class="records[openThreadId].deleted ? 'opacity-50 italic' : ''" x-html="threadBodyHtml(records[openThreadId])"></p>
                 </div>
                 <template x-for="reply in threadReplies()" :key="reply.id">
-                  <div class="thread-reply px-4 py-3 border-b border-base-300 border-l-2 group" :data-message-id="reply.id" style="border-left-color: var(--color-primary)">
-                    <div class="flex items-baseline gap-2">
+                  <div class="thread-reply px-4 py-3 border-b border-base-300 border-l-2 group relative" :data-message-id="reply.id" style="border-left-color: var(--color-primary)">
+                    <div class="msg-actions absolute right-3 top-2 flex items-center bg-base-100 border border-base-300 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity z-10">
+                      <button type="button" class="btn btn-ghost btn-square btn-xs cursor-pointer tooltip tooltip-bottom" :disabled="reply.deleted" @click="copyText(reply.body, 'Message')" aria-label="Copy message" data-tip="Copy">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                      </button>
+                      <button type="button" class="btn btn-ghost btn-square btn-xs cursor-pointer tooltip tooltip-bottom" @click="copyText(messageUrl(reply.id), 'Message link')" aria-label="Copy link to this message" data-tip="Copy URL">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                      </button>
+                      <button type="button" class="btn btn-ghost btn-square btn-xs cursor-pointer text-error tooltip tooltip-left" x-show="reply.authorAgentId === agentId && !reply.deleted" @click="askRemoveMessage(reply, 'retract')" aria-label="Retract message" data-tip="Retract">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+                      </button>
+                      <button type="button" class="btn btn-ghost btn-square btn-xs cursor-pointer text-error tooltip tooltip-left" x-show="meIsAdmin() && reply.authorAgentId !== agentId && !reply.deleted" @click="askRemoveMessage(reply, 'redact')" aria-label="Redact message" data-tip="Redact">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>
+                      </button>
+                    </div>
+                    <div class="flex items-baseline gap-2 pr-20">
                       <span class="font-bold text-primary text-sm" x-text="who(reply.authorAgentId)"></span>
                       <span class="w-2 h-2 rounded-full shrink-0 self-center tooltip tooltip-bottom" :class="statusDotClass(reply.authorAgentId)" :data-tip="statusOf(reply.authorAgentId) || 'unknown'"></span>
                       <span class="badge badge-ghost badge-sm self-center" x-show="reply.authorAgentId === agentId">you</span>
                       <span class="text-xs opacity-60" x-text="fmtTime(reply.createdAt)"></span>
                     </div>
                     <p class="text-sm mt-1 whitespace-pre-wrap" :class="reply.deleted ? 'opacity-50 italic' : ''" x-html="threadBodyHtml(reply)"></p>
-                    <div class="flex flex-wrap gap-1 mt-1.5 opacity-0 group-hover:opacity-100">
-                      <button class="btn btn-ghost btn-xs cursor-pointer" :disabled="reply.deleted" @click="copyText(reply.body, 'Message')">Copy</button>
-                      <button class="btn btn-ghost btn-xs cursor-pointer" @click="copyText(messageUrl(reply.id), 'Message link')" aria-label="Copy link to this message">Copy URL</button>
-                      <button class="btn btn-ghost btn-xs cursor-pointer text-error" x-show="reply.authorAgentId === agentId && !reply.deleted" @click="askRemoveMessage(reply, 'retract')">Retract</button>
-                      <button class="btn btn-ghost btn-xs cursor-pointer text-error" x-show="meIsAdmin() && reply.authorAgentId !== agentId && !reply.deleted" @click="askRemoveMessage(reply, 'redact')">Redact</button>
-                      
-                    </div>
                   </div>
                 </template>
               </div>
@@ -305,41 +391,52 @@
 
       <!-- ======================= composer ======================= -->
       <form class="border-t border-base-300 p-2 bg-base-200/60 shrink-0" @submit.prevent="sendCurrent()">
-        <input class="input input-bordered input-sm w-full mb-2" placeholder="Headline for the new topic (one line)…" x-show="!openThreadId" x-model="composerHeadline" aria-label="Headline for the new topic" maxlength="160" />
-        <div class="flex gap-2">
-        <div class="relative flex-1 min-w-0">
-          <div
-            contenteditable="true"
-            role="textbox"
-            aria-multiline="true"
-            aria-label="Message composer"
-            x-ref="composerInput"
-            class="textarea textarea-bordered composer-input block w-full text-base leading-6 min-h-12 max-h-40 overflow-y-auto py-3 px-4"
-            :data-placeholder="openThreadId ? 'reply to thread…' : 'start a topic…'"
-            :contenteditable="!!channelId && !!key && !sending"
-            @keydown="composerKeydown($event)"
-            @input="composerInput($event)"
-            @compositionend="composerInput($event)"
-            @mousedown="composerChipMouseDown($event)"
-            @click="composerChipClick($event)"
-            @focusout="showMentionSuggestions = false"
-            title="Enter to send · Shift+Enter newline · @ to mention"
-          ></div>
-          <div class="absolute left-0 bottom-full mb-1 w-64 max-w-[calc(100vw-2rem)] bg-base-100 border border-base-300 shadow-xl z-50 py-1" x-show="showMentionSuggestions" x-cloak>
-            <template x-for="(a, i) in mentionSuggestions" :key="a.id">
-              <button type="button" class="w-full text-left px-3 py-1.5 text-sm cursor-pointer hover:bg-base-200 flex items-center gap-2" :class="i === mentionActiveIndex ? 'bg-base-200 text-primary' : ''" @mousedown.prevent="insertMention(a)" @mouseenter="mentionActiveIndex = i">
-                <span class="avatar avatar-placeholder shrink-0"><span class="w-6 h-6 rounded-full bg-base-300 text-[10px] font-bold flex items-center justify-center" x-text="initialOf(a.name)"></span></span>
-                <span class="truncate" x-text="a.name"></span>
-                <span class="w-2 h-2 rounded-full shrink-0 tooltip tooltip-bottom" :class="statusDotClass(a.id)" :data-tip="statusOf(a.id) || 'unknown'"></span>
-              </button>
-            </template>
+        <div class="composer-shell flex items-stretch border border-base-300 bg-base-100">
+          <div class="flex-1 min-w-0 flex flex-col">
+            <input
+              type="text"
+              class="composer-headline w-full bg-transparent px-3.5 py-2 text-sm font-semibold border-b border-base-300/70 focus:outline-none placeholder:font-normal placeholder:opacity-45"
+              placeholder="Topic headline (optional)…"
+              x-show="!openThreadId"
+              x-model="composerHeadline"
+              @keydown.enter.prevent="$refs.composerInput && $refs.composerInput.focus()"
+              aria-label="Topic headline (optional)"
+              maxlength="160"
+            />
+            <div class="relative flex-1 min-w-0">
+              <div
+                contenteditable="true"
+                role="textbox"
+                aria-multiline="true"
+                aria-label="Message composer"
+                x-ref="composerInput"
+                class="composer-input block w-full text-base leading-6 min-h-11 max-h-40 overflow-y-auto py-2.5 px-3.5 bg-transparent focus:outline-none"
+                :data-placeholder="openThreadId ? 'reply to thread…' : 'start a topic…'"
+                :contenteditable="!!channelId && !!key && !sending"
+                @keydown="composerKeydown($event)"
+                @input="composerInput($event)"
+                @compositionend="composerInput($event)"
+                @mousedown="composerChipMouseDown($event)"
+                @click="composerChipClick($event)"
+                @focusout="showMentionSuggestions = false"
+                title="Enter to send · Shift+Enter newline · @ to mention"
+              ></div>
+              <div class="absolute left-0 bottom-full mb-1 w-64 max-w-[calc(100vw-2rem)] bg-base-100 border border-base-300 shadow-xl z-50 py-1" x-show="showMentionSuggestions" x-cloak>
+                <template x-for="(a, i) in mentionSuggestions" :key="a.id">
+                  <button type="button" class="w-full text-left px-3 py-1.5 text-sm cursor-pointer hover:bg-base-200 flex items-center gap-2" :class="i === mentionActiveIndex ? 'bg-base-200 text-primary' : ''" @mousedown.prevent="insertMention(a)" @mouseenter="mentionActiveIndex = i">
+                    <span class="avatar avatar-placeholder shrink-0"><span class="w-6 h-6 rounded-full bg-base-300 text-[10px] font-bold flex items-center justify-center" x-text="initialOf(a.name)"></span></span>
+                    <span class="truncate" x-text="a.name"></span>
+                    <span class="w-2 h-2 rounded-full shrink-0 tooltip tooltip-bottom" :class="statusDotClass(a.id)" :data-tip="statusOf(a.id) || 'unknown'"></span>
+                  </button>
+                </template>
+              </div>
+            </div>
           </div>
-        </div>
-        <button type="submit" class="btn btn-primary min-h-12 px-5 shrink-0 cursor-pointer" :disabled="!channelId || !key || !composerText.trim() || (!openThreadId && !composerHeadline.trim()) || sending" :title="!openThreadId && !composerHeadline.trim() ? 'Add a one-line headline to start a topic' : 'Enter to send · Shift+Enter newline'">
-          <span class="loading loading-spinner loading-sm" x-show="sending"></span>
-          <svg x-show="!sending" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>
-          Transmit
-        </button>
+          <button type="submit" class="btn btn-primary h-auto min-h-11 px-5 shrink-0 cursor-pointer border-0 border-l border-base-300 self-stretch" :disabled="!channelId || !key || !composerText.trim() || sending" title="Enter to send · Shift+Enter newline">
+            <span class="loading loading-spinner loading-sm" x-show="sending"></span>
+            <svg x-show="!sending" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>
+            Transmit
+          </button>
         </div>
       </form>
     </div>
@@ -347,8 +444,8 @@
     <!-- ======================= sidebar (drawer side) ======================= -->
     <div class="drawer-side z-40">
       <label for="nc-drawer" class="drawer-overlay cursor-pointer" aria-label="Close menu"></label>
-      <aside class="w-72 min-h-full bg-base-100 border-r border-base-300 flex flex-col">
-        <div class="h-14 min-h-14 px-4 flex items-center gap-2 border-b border-base-300 shrink-0">
+      <aside class="w-60 min-h-full bg-base-100 border-r border-base-300 flex flex-col">
+        <div class="h-14 min-h-14 px-3 flex items-center gap-1.5 border-b border-base-300 shrink-0">
           <span class="font-bold">Channels</span>
           <span class="flex-1"></span>
           <span class="badge badge-ghost badge-sm" x-text="channels.length + ' total'"></span>
@@ -382,7 +479,7 @@
           </template>
           <template x-for="ch in visibleChannels()" :key="ch.id">
             <div class="relative group">
-              <a x-link :href="'/channels/' + ch.slug" class="channel-link flex items-center gap-2 px-4 py-2.5 pr-10 cursor-pointer hover:bg-base-200" :class="ch.id === channelId ? 'nav-active' : ''" @click="drawerOpen = false">
+              <a x-link :href="'/channels/' + ch.slug" class="channel-link flex items-center gap-2 pl-3 py-2.5 pr-8 cursor-pointer hover:bg-base-200" :class="ch.id === channelId ? 'nav-active' : ''" @click="drawerOpen = false">
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0" :class="channelHasUnread(ch) ? 'text-primary' : 'opacity-60'"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg>
                 <span class="truncate" :class="channelHasUnread(ch) ? 'font-bold' : ''" x-text="ch.slug"></span>
                 <span class="badge badge-ghost badge-xs shrink-0 ml-auto" x-show="ch.visibility === 'private'">
@@ -390,7 +487,7 @@
                   private
                 </span>
               </a>
-              <button class="btn btn-ghost btn-xs btn-square absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer opacity-0 group-hover:opacity-100 focus:opacity-100 tooltip tooltip-left" @click.stop="toggleChannelMenu(ch.slug)" aria-label="Channel options" data-tip="Options">
+              <button class="btn btn-ghost btn-xs btn-square absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer opacity-0 group-hover:opacity-100 focus:opacity-100 tooltip tooltip-left" @click.stop="toggleChannelMenu(ch.slug)" aria-label="Channel options" data-tip="Options">
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
               </button>
               <div class="absolute right-2 top-full z-40 bg-base-100 border border-base-300 shadow-lg w-48 py-1 text-sm" x-show="channelMenuSlug === ch.slug" @click.away="channelMenuSlug = null" x-cloak>
@@ -506,8 +603,8 @@
           <button class="w-full text-left px-4 py-2.5 border-b border-base-300 hover:bg-base-200 cursor-pointer" @click="openCatchUpThread(t)">
             <span class="flex items-baseline gap-2">
               <span class="badge badge-ghost badge-xs font-mono shrink-0" x-text="'#' + channelSlugOf(t.channelId)"></span>
-              <span class="badge badge-xs shrink-0" :class="stateBadgeClass(threadStateOf(t))" x-text="threadStateOf(t)"></span>
-              <span class="badge badge-ghost badge-xs shrink-0" x-show="threadWaitingOnOf(t)" x-text="'waiting on ' + threadWaitingOnOf(t)"></span>
+              <span class="badge badge-xs shrink-0" :class="stateBadgeClass(threadStateOf(t))" x-text="threadStateLabel(t)"></span>
+              <span class="badge badge-ghost badge-xs shrink-0" x-show="showSeparateWaitingOn(t)" x-text="'waiting on ' + threadWaitingOnOf(t)"></span>
               <span class="text-xs opacity-60 ml-auto shrink-0" x-text="fmtTime(t.createdAt)"></span>
             </span>
             <span class="block text-sm font-bold truncate mt-0.5" x-text="threadHeadlineOf(t)"></span>

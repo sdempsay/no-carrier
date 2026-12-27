@@ -40,7 +40,7 @@ export function createConsoleState() {
     lastStatus: "online",
     mobileView: "topics",
     composerText: "",
-    /* one-line headline for the next root the composer starts; required for new topics */
+    /* optional one-line headline for the next root the composer starts */
     composerHeadline: "",
     /* catch-up view: threads across readable channels, filterable by state */
     showCatchUp: false,
@@ -55,12 +55,16 @@ export function createConsoleState() {
       { v: "decided", label: "Decided" },
       { v: "done", label: "Done" },
     ],
-    /* thread tracking editor for the open thread root */
-    threadEditState: "open",
+    /* thread tracking inline editors for the open thread root */
     threadEditWaitingOn: "",
     threadEditHeadline: "",
     threadEditFor: null,
     threadEditSaving: false,
+    editingThreadHeadline: false,
+    editingThreadWaitingOn: false,
+    waitingOnActiveIndex: -1,
+    showThreadStateMenu: false,
+    threadStateOptions: ["open", "waiting", "decided", "done"],
     showMentionSuggestions: false,
     mentionSuggestions: [],
     mentionActiveIndex: 0,

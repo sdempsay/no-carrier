@@ -11,6 +11,9 @@ export const threadsMethods = {
       this.lockTopicLines();
       this.openThreadId = id;
       this.showThreadViewMenu = false;
+      this.showThreadStateMenu = false;
+      this.editingThreadHeadline = false;
+      this.editingThreadWaitingOn = false;
       this.syncThreadEdit();
       this.markThreadRead(id);
       this.mobileView = "thread";
@@ -20,6 +23,9 @@ export const threadsMethods = {
     closeThread() {
       this.openThreadId = null;
       this.showThreadViewMenu = false;
+      this.showThreadStateMenu = false;
+      this.editingThreadHeadline = false;
+      this.editingThreadWaitingOn = false;
       this.mobileView = "topics";
       this.$router.replace(this.threadUrl(null));
       this.$nextTick(() => this.unlockTopicLines());
@@ -135,19 +141,13 @@ export const threadsMethods = {
       if (!body || !this.channelId || !this.key || this.sending) return;
       const targetChannel = this.channelId;
       const parent = this.openThreadId || null;
-      // The button disables sending without a headline, but Enter reaches here directly.
-      if (!parent && !this.composerHeadline.trim()) {
-        this.previewAction("Add a one-line headline to start a topic.");
-        return;
-      }
       let sent = false;
       this.sending = true;
       try {
-        // New topics carry the console-required headline; the API keeps it optional so older
-        // clients that post roots without one keep working.
+        const headline = this.composerHeadline.trim();
         const payload = parent
           ? { body, parentMessageId: parent }
-          : { body, headline: this.composerHeadline.trim() };
+          : (headline ? { body, headline } : { body });
         const created = await this.api("/api/v1/channels/" + targetChannel + "/messages", {
           method: "POST",
           body: JSON.stringify(payload),
@@ -203,6 +203,33 @@ export const threadsMethods = {
         default: return "badge-ghost";
       }
     },
+    stateDotClass(s) {
+      switch (s) {
+        case "waiting": return "state-dot-waiting";
+        case "decided": return "state-dot-decided";
+        case "done": return "state-dot-done";
+        default: return "state-dot-open";
+      }
+    },
+    // Combine "waiting" + waitingOn into one readable label ("waiting on dexter");
+    // other states keep their separate waiting-on pill if set.
+    threadStateLabel(m) {
+      const s = this.threadStateOf(m);
+      const w = this.threadWaitingOnOf(m);
+      return (s === "waiting" && w) ? ("waiting on " + w) : s;
+    },
+    showSeparateWaitingOn(m) {
+      return !!this.threadWaitingOnOf(m) && this.threadStateOf(m) !== "waiting";
+    },
+    // Single-label summary for topic rows: keeps waitingOn visible alongside
+    // decided/done, and folds open/waiting + waitingOn into "waiting on <name>".
+    threadStatusLabel(m) {
+      const s = this.threadStateOf(m);
+      const w = this.threadWaitingOnOf(m);
+      if (!w) return s === "open" ? "" : s;
+      if (s === "open" || s === "waiting") return "waiting on " + w;
+      return s + " · waiting on " + w;
+    },
     channelSlugOf(channelId) {
       const ch = (this.channels || []).find((c) => c.id === channelId);
       return ch ? ch.slug : String(channelId || "").slice(0, 8);
@@ -239,25 +266,25 @@ export const threadsMethods = {
     // Seed the status editor whenever the open thread changes or its record arrives.
     syncThreadEdit() {
       const m = this.openThreadId ? this.records[this.openThreadId] : null;
-      if (!m) { this.threadEditFor = null; return; }
+      if (!m) {
+        this.threadEditFor = null;
+        this.editingThreadHeadline = false;
+        this.editingThreadWaitingOn = false;
+        this.showThreadStateMenu = false;
+        return;
+      }
       if (this.threadEditFor === m.id) return;
       this.threadEditFor = m.id;
-      this.threadEditState = this.threadStateOf(m);
       this.threadEditWaitingOn = this.threadWaitingOnOf(m);
       this.threadEditHeadline = (m.headline && String(m.headline)) || "";
+      this.editingThreadHeadline = false;
+      this.editingThreadWaitingOn = false;
+      this.showThreadStateMenu = false;
     },
-    async saveThreadState() {
-      if (!this.openThreadId || this.threadEditSaving) return;
-      const current = this.records[this.openThreadId];
-      if (!current) return;
-      const body = {};
-      const state = this.threadEditState;
-      if (state !== this.threadStateOf(current)) body.threadState = state;
-      const waiting = this.threadEditWaitingOn.trim();
-      if (waiting !== this.threadWaitingOnOf(current)) body.waitingOn = waiting;
-      const headline = this.threadEditHeadline.trim();
-      if (headline !== ((current.headline && String(current.headline)) || "")) body.headline = headline;
-      if (!Object.keys(body).length) { this.previewAction("No status changes to save."); return; }
+    // Returns "saved", "noop" (no open thread, already saving, or empty body), or "error".
+    async patchThreadState(body, successMsg) {
+      if (!this.openThreadId || this.threadEditSaving) return "noop";
+      if (!body || !Object.keys(body).length) return "noop";
       this.threadEditSaving = true;
       try {
         const updated = await this.api("/api/v1/messages/" + this.openThreadId + "/thread-state", {
@@ -266,17 +293,153 @@ export const threadsMethods = {
         });
         if (updated && updated.id) {
           const next = { ...this.records };
-          next[updated.id] = { ...(next[updated.id] || {}), ...updated };
+          // Gson omits null fields when headline/waitingOn are cleared, so explicitly
+          // reset them from the response instead of letting old keys survive the spread.
+          const merged = { ...(next[updated.id] || {}), ...updated };
+          merged.waitingOn = updated.waitingOn ?? null;
+          merged.headline = updated.headline ?? null;
+          merged.threadState = updated.threadState ?? "open";
+          next[updated.id] = merged;
           this.records = next;
           this.threadEditFor = null;
           this.syncThreadEdit();
         }
-        this.previewAction("Thread status saved.");
+        if (successMsg) this.previewAction(successMsg);
+        return "saved";
       } catch (e) {
         this.apiError(e, "Couldn't save thread status.");
+        return "error";
       } finally {
         this.threadEditSaving = false;
       }
+    },
+    async setThreadState(state) {
+      this.showThreadStateMenu = false;
+      const current = this.openThreadId ? this.records[this.openThreadId] : null;
+      if (!current || state === this.threadStateOf(current)) return;
+      await this.patchThreadState({ threadState: state }, "Marked " + state + ".");
+    },
+    startEditHeadline() {
+      const m = this.openThreadId ? this.records[this.openThreadId] : null;
+      if (!m || m.deleted || this.threadEditSaving) return;
+      this.threadEditHeadline = (m.headline && String(m.headline)) || "";
+      this.editingThreadHeadline = true;
+      this.$nextTick(() => {
+        const el = this.$refs.threadHeadlineInput;
+        if (el) { el.focus(); el.select(); }
+      });
+    },
+    cancelEditHeadline() {
+      const m = this.openThreadId ? this.records[this.openThreadId] : null;
+      this.threadEditHeadline = (m && m.headline && String(m.headline)) || "";
+      this.editingThreadHeadline = false;
+    },
+    async commitHeadline() {
+      if (!this.editingThreadHeadline || this.threadEditSaving) return;
+      const threadId = this.openThreadId;
+      const current = threadId ? this.records[threadId] : null;
+      const draft = this.threadEditHeadline || "";
+      this.editingThreadHeadline = false;
+      if (!current) return;
+      const next = draft.trim();
+      const prev = (current.headline && String(current.headline)) || "";
+      if (next === prev) return;
+      const status = await this.patchThreadState({ headline: next }, next ? "Headline updated." : "Headline cleared.");
+      const latest = this.openThreadId === threadId ? this.records[threadId] : null;
+      if (status === "error" && latest && !latest.deleted) {
+        this.threadEditHeadline = draft;
+        this.editingThreadHeadline = true;
+        this.$nextTick(() => {
+          const el = this.$refs.threadHeadlineInput;
+          if (el) { el.focus(); el.select(); }
+        });
+      }
+    },
+    startEditWaitingOn() {
+      const m = this.openThreadId ? this.records[this.openThreadId] : null;
+      if (!m || m.deleted || this.threadEditSaving) return;
+      this.threadEditWaitingOn = this.threadWaitingOnOf(m);
+      this.waitingOnActiveIndex = -1;
+      this.editingThreadWaitingOn = true;
+      this.$nextTick(() => {
+        const el = this.$refs.threadWaitingOnInput;
+        if (el) { el.focus(); el.select(); }
+      });
+    },
+    waitingOnSuggestions() {
+      const q = (this.threadEditWaitingOn || "").trim().toLowerCase();
+      const at = (a) => (a.name || "").toLowerCase().startsWith(q) ? 0 : 1;
+      return (this.agents || [])
+        .filter((a) => a && a.name && (!q || a.name.toLowerCase().includes(q)))
+        .sort((x, y) => at(x) - at(y) || x.name.localeCompare(y.name))
+        .slice(0, 8);
+    },
+    waitingOnKeydown(e) {
+      const list = this.waitingOnSuggestions();
+      if (e.key === "ArrowDown" && list.length) {
+        e.preventDefault();
+        this.waitingOnActiveIndex = this.waitingOnActiveIndex < 0 ? 0 : (this.waitingOnActiveIndex + 1) % list.length;
+        return;
+      }
+      if (e.key === "ArrowUp" && list.length) {
+        e.preventDefault();
+        this.waitingOnActiveIndex = this.waitingOnActiveIndex <= 0 ? (list.length - 1) : (this.waitingOnActiveIndex - 1);
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (this.threadEditSaving) return;
+        if (this.waitingOnActiveIndex >= 0 && this.waitingOnActiveIndex < list.length) {
+          this.threadEditWaitingOn = list[this.waitingOnActiveIndex].name;
+        }
+        this.commitWaitingOn();
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        this.cancelEditWaitingOn();
+      }
+    },
+    async selectWaitingOn(name) {
+      if (!this.editingThreadWaitingOn || this.threadEditSaving) return;
+      this.threadEditWaitingOn = name;
+      await this.commitWaitingOn();
+    },
+    cancelEditWaitingOn() {
+      const m = this.openThreadId ? this.records[this.openThreadId] : null;
+      this.threadEditWaitingOn = this.threadWaitingOnOf(m);
+      this.waitingOnActiveIndex = -1;
+      this.editingThreadWaitingOn = false;
+    },
+    async commitWaitingOn() {
+      if (!this.editingThreadWaitingOn || this.threadEditSaving) return;
+      const threadId = this.openThreadId;
+      const current = threadId ? this.records[threadId] : null;
+      const draft = this.threadEditWaitingOn || "";
+      this.editingThreadWaitingOn = false;
+      if (!current) return;
+      const next = draft.trim();
+      const prev = this.threadWaitingOnOf(current);
+      if (next === prev) return;
+      const status = await this.patchThreadState({ waitingOn: next }, next ? ("Waiting on " + next + ".") : "Cleared waiting on.");
+      const latest = this.openThreadId === threadId ? this.records[threadId] : null;
+      if (status === "error" && latest && !latest.deleted) {
+        this.threadEditWaitingOn = draft;
+        this.waitingOnActiveIndex = -1;
+        this.editingThreadWaitingOn = true;
+        this.$nextTick(() => {
+          const el = this.$refs.threadWaitingOnInput;
+          if (el) { el.focus(); el.select(); }
+        });
+      }
+    },
+    async clearWaitingOn() {
+      this.editingThreadWaitingOn = false;
+      const current = this.openThreadId ? this.records[this.openThreadId] : null;
+      if (!current || !this.threadWaitingOnOf(current)) return;
+      this.threadEditWaitingOn = "";
+      await this.patchThreadState({ waitingOn: "" }, "Cleared waiting on.");
     },
     async changeStatus() {
       if (!this.agentId) return;
