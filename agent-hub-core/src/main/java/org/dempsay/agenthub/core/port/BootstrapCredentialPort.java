@@ -24,7 +24,12 @@ public interface BootstrapCredentialPort {
     /**
      * Check if an administrator agent exists.
      *
-     * @return {@code true} if an administrator exists
+     * <p>A failure means the agent store could not be read, which is not the same as
+     * "no administrator exists": callers must not bootstrap an administrator on a
+     * failure, because the store may already hold one behind the unreadable document.
+     *
+     * @return {@code true} if an administrator exists, {@code false} if none does, or
+     *         failure when the agent store cannot be read
      */
-    boolean adminExists();
+    ExceptionalResponse<Boolean> adminExists();
 }

@@ -1,6 +1,7 @@
 package org.dempsay.agenthub.app;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.UUID;
 import java.util.logging.Logger;
 
@@ -8,6 +9,7 @@ import org.dempsay.agenthub.app.config.AppConfig;
 import org.dempsay.agenthub.app.http.ApiRoutes;
 import org.dempsay.agenthub.app.http.HttpAdapter;
 import org.dempsay.agenthub.core.service.BootstrapCredentialService;
+import org.dempsay.agenthub.store.DtoStoreDiagnostics;
 import org.dempsay.agenthub.store.HubServiceFactory;
 import org.dempsay.agenthub.store.HubServiceGraph;
 
@@ -63,6 +65,7 @@ public final class HubRuntime implements AutoCloseable {
         final var migration = graph.wakeSettings().migrateChannelKeys();
         if (migration.wasError()) {
             LOG.warning("wake channel keys could not be migrated; slug-keyed entries stay readable");
+            logStoreProblems(config);
         } else if (migration.response().migratedSlugs() > 0) {
             LOG.info("migrated " + migration.response().migratedSlugs() + " wake channel slugs to channel ids");
         }
@@ -70,12 +73,20 @@ public final class HubRuntime implements AutoCloseable {
         if (currentKeys.wasError()) {
             LOG.warning("credential current keys could not be migrated; the latest credential per agent "
                     + "stays unrestorable until a later start stamps it");
+            logStoreProblems(config);
         } else if (currentKeys.response().intValue() > 0) {
             LOG.info("stamped the current key on " + currentKeys.response() + " credentials");
         }
 
+        final var adminExists = graph.bootstrap().adminExists();
+        if (adminExists.wasError()) {
+            pinger.close();
+            http.close();
+            throw new IllegalStateException(storeFailure(config, "Unable to read the agent store"));
+        }
+
         String adminKey = null;
-        if (!graph.bootstrap().adminExists()) {
+        if (!adminExists.response()) {
             final var seed = config.adminKeySeed();
             if (seed != null) {
                 adminKey = seed;
@@ -86,7 +97,8 @@ public final class HubRuntime implements AutoCloseable {
             if (graph.bootstrap().initializeAdmin(BootstrapCredentialService.ADMIN_NAME, adminKey).wasError()) {
                 pinger.close();
                 http.close();
-                throw new IllegalStateException("Unable to bootstrap the administrator credential");
+                throw new IllegalStateException(
+                        storeFailure(config, "Unable to bootstrap the administrator credential"));
             }
         } else if (config.adminKeySeed() != null) {
             LOG.warning("an administrator already exists; ignoring the environment-supplied"
@@ -103,6 +115,53 @@ public final class HubRuntime implements AutoCloseable {
 
     HubServiceGraph graph() {
         return graph;
+    }
+
+    /**
+     * Logs every DTO document the filesystem stores cannot read and returns them. Nothing
+     * to report for an in-memory store: it has no files to corrupt.
+     *
+     * @param config runtime configuration
+     * @return the unreadable documents, empty when the store is readable
+     */
+    private static List<DtoStoreDiagnostics.DtoFileProblem> logStoreProblems(final AppConfig config) {
+        final var problems = scanProblems(config);
+        for (final var problem : problems) {
+            LOG.severe("unreadable DTO file " + problem.path() + ": " + problem.reason());
+        }
+        return problems;
+    }
+
+    /**
+     * Scans the filesystem store for unreadable DTO documents. Nothing to report for an
+     * in-memory store: it has no files to corrupt.
+     *
+     * @param config runtime configuration
+     * @return the unreadable documents, empty when the store is readable
+     */
+    private static List<DtoStoreDiagnostics.DtoFileProblem> scanProblems(final AppConfig config) {
+        if (!config.persistent()) {
+            return List.of();
+        }
+        return DtoStoreDiagnostics.scan(config.dataDir());
+    }
+
+    /**
+     * Folds the unreadable DTO documents into a startup failure message, so the operator
+     * sees the offending file instead of a bare summary.
+     *
+     * @param config runtime configuration
+     * @param summary what failed, in operator terms
+     * @return the summary, with the first unreadable file and its reason when there is one
+     */
+    private static String storeFailure(final AppConfig config, final String summary) {
+        final var problems = scanProblems(config);
+        if (problems.isEmpty()) {
+            return summary;
+        }
+        final var first = problems.get(0);
+        final var more = problems.size() > 1 ? " (and " + (problems.size() - 1) + " more unreadable files)" : "";
+        return summary + ": " + first.path() + ": " + first.reason() + more;
     }
 
     SseEventHub sseHub() {
